@@ -1,0 +1,46 @@
+"""Modelos de etapas, risco e eventos da trilha-controle."""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+from enum import Enum
+from typing import Any
+
+
+class NivelRisco(str, Enum):
+    BAIXO = "baixo"
+    MEDIO = "medio"
+    ALTO = "alto"
+    IRREVERSIVEL = "irreversivel"
+
+
+@dataclass(frozen=True)
+class EtapaPlano:
+    """Uma unidade declarativa de execução com chave de idempotência e dependências."""
+
+    id: str
+    acao: str
+    risco: NivelRisco
+    chave_idempotencia: str
+    depende_de: list[str] = field(default_factory=list)
+    parametros: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class EventoTrilha:
+    """Evento imutável registrado na trilha JSONL encadeada por SHA-256."""
+
+    seq: int
+    timestamp: str
+    etapa_id: str
+    chave_idempotencia: str
+    tipo: str
+    risco: str
+    detalhe: str
+    duracao_ms: float
+    ator: str
+    hash_anterior: str
+    hash_atual: str
+
+    def para_dict(self) -> dict[str, Any]:
+        return asdict(self)
