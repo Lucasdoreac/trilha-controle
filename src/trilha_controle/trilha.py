@@ -1,9 +1,14 @@
-"""Trilha de auditoria append-only em JSONL encadeada por SHA-256."""
+"""Trilha de auditoria em JSONL, encadeada por SHA-256 e conferida por uma âncora externa."""
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
+import os
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -13,103 +18,133 @@ from .modelos import EventoTrilha
 HASH_GENESIS = "0" * 64
 
 
+class TrilhaInvalida(RuntimeError):
+    """A trilha não confere com o encadeamento ou com a âncora."""
+
+
 def calcular_hash_evento(payload_sem_hash: dict[str, Any]) -> str:
     """Gera resumo SHA-256 canônico a partir das chaves ordenadas do evento."""
     canonico = json.dumps(payload_sem_hash, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonico.encode("utf-8")).hexdigest()
 
 
-def ler_eventos(caminho: Path) -> list[EventoTrilha]:
-    """Carrega todos os eventos da trilha JSONL."""
+def caminho_ancora(trilha: Path) -> Path:
+    """Endereço da âncora: fora da pasta da trilha, um arquivo por caminho absoluto."""
+    base = Path(os.environ.get("TRILHA_CONTROLE_ESTADO") or Path.home() / ".local/state/trilha-controle")
+    return base / f"{hashlib.sha256(str(trilha.resolve()).encode()).hexdigest()}.json"
+
+
+@contextmanager
+def travar(trilha: Path) -> Iterator[None]:
+    """Impede dois processos de usarem a mesma trilha ao mesmo tempo."""
+    trava = caminho_ancora(trilha).with_suffix(".lock")
+    trava.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with trava.open("w") as arq:
+        fcntl.flock(arq, fcntl.LOCK_EX)
+        yield
+
+
+def _gravar_ancora(trilha: Path, seq: int, resumo: str) -> None:
+    destino = caminho_ancora(trilha)
+    destino.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    temporario = destino.with_suffix(".tmp")
+    with temporario.open("w", encoding="utf-8") as arq:
+        json.dump({"trilha": str(trilha.resolve()), "seq": seq, "hash": resumo}, arq)
+        arq.flush()
+        os.fsync(arq.fileno())
+    temporario.replace(destino)
+
+
+def _ler_conferindo(caminho: Path) -> list[EventoTrilha]:
+    ancora_arq = caminho_ancora(caminho)
+    try:
+        ancora = json.loads(ancora_arq.read_text(encoding="utf-8")) if ancora_arq.exists() else None
+    except ValueError as exc:
+        raise TrilhaInvalida(f"Âncora ilegível: {ancora_arq}") from exc
     if not caminho.exists():
+        if ancora:
+            raise TrilhaInvalida(f"A trilha foi apagada: a âncora registra {ancora['seq']} eventos.")
         return []
+
     eventos: list[EventoTrilha] = []
-    for num, linha in enumerate(caminho.read_text(encoding="utf-8").splitlines(), start=1):
-        if not linha.strip():
-            continue
-        dados = json.loads(linha)
-        eventos.append(
-            EventoTrilha(
-                seq=int(dados["seq"]),
-                timestamp=str(dados["timestamp"]),
-                etapa_id=str(dados["etapa_id"]),
-                chave_idempotencia=str(dados["chave_idempotencia"]),
-                tipo=str(dados["tipo"]),
-                risco=str(dados["risco"]),
-                detalhe=str(dados["detalhe"]),
-                duracao_ms=float(dados["duracao_ms"]),
-                ator=str(dados["ator"]),
-                hash_anterior=str(dados["hash_anterior"]),
-                hash_atual=str(dados["hash_atual"]),
-            )
-        )
-        if eventos[-1].seq != num:
-            raise ValueError(f"Sequência divergente na linha {num}: esperado {num}, recebido {eventos[-1].seq}.")
+    anterior = HASH_GENESIS
+    for idx, linha in enumerate(caminho.read_text(encoding="utf-8").splitlines(), start=1):
+        try:
+            dados = json.loads(linha)
+            evento = EventoTrilha(**dados)
+        except (ValueError, TypeError) as exc:
+            raise TrilhaInvalida(f"Linha {idx} ilegível.") from exc
+        if evento.seq != idx:
+            raise TrilhaInvalida(f"Quebra de sequência na linha {idx}.")
+        if evento.hash_anterior != anterior:
+            raise TrilhaInvalida(f"Quebra de encadeamento na linha {idx}.")
+        base = {k: v for k, v in dados.items() if k != "hash_atual"}
+        if calcular_hash_evento(base) != evento.hash_atual:
+            raise TrilhaInvalida(f"Adulteração detectada na linha {idx}: o resumo não confere.")
+        anterior = evento.hash_atual
+        eventos.append(evento)
+
+    if ancora is None:
+        raise TrilhaInvalida("Trilha sem âncora: não há como saber se ela foi cortada ou reescrita.")
+    if ancora["seq"] != len(eventos) or ancora["hash"] != anterior:
+        raise TrilhaInvalida(f"A trilha foi cortada, estendida ou reescrita: a âncora registra {ancora['seq']} eventos e o arquivo tem {len(eventos)}.")
     return eventos
 
 
-def registrar_evento(
-    caminho: Path,
-    *,
-    etapa_id: str,
-    chave_idempotencia: str,
-    tipo: str,
-    risco: str,
-    detalhe: str,
-    duracao_ms: float = 0.0,
-    ator: str = "executor",
-) -> EventoTrilha:
-    """Anexa um novo evento encadeado ao hash do último registro."""
+def ler_eventos(caminho: Path) -> list[EventoTrilha]:
+    """Carrega a trilha; levanta TrilhaInvalida se ela não conferir."""
+    with travar(caminho):
+        return _ler_conferindo(caminho)
+
+
+def anexar_travado(caminho: Path, existentes: list[EventoTrilha], **campos: Any) -> EventoTrilha:
+    """Anexa um evento. Exige a trava e a lista já conferida, que é atualizada aqui."""
     caminho.parent.mkdir(parents=True, exist_ok=True)
-    existentes = ler_eventos(caminho)
-    seq = len(existentes) + 1
-    hash_anterior = existentes[-1].hash_atual if existentes else HASH_GENESIS
-    ts = datetime.now(timezone.utc).isoformat()
-
     base = {
-        "seq": seq,
-        "timestamp": ts,
-        "etapa_id": etapa_id,
-        "chave_idempotencia": chave_idempotencia,
-        "tipo": tipo,
-        "risco": risco,
-        "detalhe": detalhe,
-        "duracao_ms": round(duracao_ms, 3),
-        "ator": ator,
-        "hash_anterior": hash_anterior,
+        "seq": len(existentes) + 1,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "etapa_id": campos["etapa_id"],
+        "chave_idempotencia": campos["chave_idempotencia"],
+        "tipo": campos["tipo"],
+        "risco": campos["risco"],
+        "detalhe": campos["detalhe"],
+        "duracao_ms": round(campos.get("duracao_ms", 0.0), 3),
+        "ator": campos.get("ator", "executor"),
+        "dados": campos.get("dados") or {},
+        "hash_anterior": existentes[-1].hash_atual if existentes else HASH_GENESIS,
     }
-    hash_atual = calcular_hash_evento(base)
-    evento = EventoTrilha(hash_atual=hash_atual, **base)
-
+    evento = EventoTrilha(hash_atual=calcular_hash_evento(base), **base)
+    # A âncora vem antes: uma queda no meio acusa divergência em vez de esconder perda.
+    _gravar_ancora(caminho, evento.seq, evento.hash_atual)
     with caminho.open("a", encoding="utf-8") as arq:
         arq.write(json.dumps(evento.para_dict(), ensure_ascii=False) + "\n")
+        arq.flush()
+        os.fsync(arq.fileno())
+    existentes.append(evento)
     return evento
 
 
+def abrir_travado(caminho: Path) -> list[EventoTrilha]:
+    """Confere a trilha e grava o evento inicial, que dá a ela um número único."""
+    eventos = _ler_conferindo(caminho)
+    if not eventos:
+        anexar_travado(caminho, eventos, etapa_id="-", chave_idempotencia="-", tipo="inicio", risco="baixo",
+                       detalhe="Trilha iniciada.", dados={"trilha_id": uuid.uuid4().hex})
+    return eventos
+
+
+def registrar_evento(caminho: Path, **campos: Any) -> EventoTrilha:
+    """Anexa um evento avulso, com trava e conferência."""
+    with travar(caminho):
+        return anexar_travado(caminho, abrir_travado(caminho), **campos)
+
+
 def verificar_integridade(caminho: Path) -> tuple[bool, str]:
-    """Confere o encadeamento SHA-256 de ponta a ponta; falha se houver adulteração."""
-    if not caminho.exists():
+    """Confere encadeamento e âncora; falha se houver edição, corte, acréscimo ou reescrita."""
+    if not caminho.exists() and not caminho_ancora(caminho).exists():
         return False, f"Trilha não encontrada: {caminho}"
-
-    linhas = [l for l in caminho.read_text(encoding="utf-8").splitlines() if l.strip()]
-    hash_esperado_anterior = HASH_GENESIS
-
-    for idx, linha in enumerate(linhas, start=1):
-        try:
-            dados = json.loads(linha)
-        except json.JSONDecodeError as exc:
-            return False, f"JSON inválido na linha {idx}: {exc}"
-
-        if dados.get("seq") != idx:
-            return False, f"Quebra de sequência na linha {idx}."
-        if dados.get("hash_anterior") != hash_esperado_anterior:
-            return False, f"Quebra de encadeamento na linha {idx}: hash_anterior divergente."
-
-        hash_registrado = dados.get("hash_atual")
-        base = {k: v for k, v in dados.items() if k != "hash_atual"}
-        if calcular_hash_evento(base) != hash_registrado:
-            return False, f"Adulteração detectada na linha {idx}: hash_atual não confere."
-
-        hash_esperado_anterior = str(hash_registrado)
-
-    return True, f"Trilha íntegra ({len(linhas)} eventos verificados)."
+    try:
+        eventos = ler_eventos(caminho)
+    except TrilhaInvalida as exc:
+        return False, str(exc)
+    return True, f"Trilha íntegra ({len(eventos)} eventos verificados)."

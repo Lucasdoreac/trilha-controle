@@ -1,27 +1,7 @@
 {
   "etapas": [
-    {
-      "id": "coletar-diagnostico",
-      "acao": "ler_estado_servico",
-      "risco": "baixo",
-      "chave_idempotencia": "diag-001",
-      "parametros": {"alvo": "servico-pagamentos"}
-    },
-    {
-      "id": "validar-politica",
-      "acao": "conferir_limites",
-      "risco": "medio",
-      "chave_idempotencia": "pol-001",
-      "depende_de": ["coletar-diagnostico"],
-      "parametros": {"max_tentativas": 3}
-    },
-    {
-      "id": "publicar-alteracao",
-      "acao": "aplicar_mudanca_producao",
-      "risco": "irreversivel",
-      "chave_idempotencia": "pub-001",
-      "depende_de": ["validar-politica"],
-      "parametros": {"ambiente": "producao"}
-    }
+    {"id": "coletar-diagnostico", "acao": "ler_estado", "risco": "baixo", "comando": ["uname", "-s"]},
+    {"id": "validar-politica", "acao": "conferir_limites", "risco": "medio", "depende_de": ["coletar-diagnostico"], "comando": ["test", "3", "-le", "5"]},
+    {"id": "publicar-alteracao", "acao": "publicar", "risco": "irreversivel", "depende_de": ["validar-politica"], "comando": ["echo", "publicado"]}
   ]
 }

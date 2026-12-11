@@ -14,5 +14,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: actions/checkout@v4
+        with:
+          repository: google-research/harness2
+          ref: 6868817518876de8fd170c6a8354daca273b6191
+          path: .venv-fontes/harness2
+          persist-credentials: false
       - run: uv run --with pytest pytest -v
+        env:
+          HARNESS2_FONTE: .venv-fontes/harness2
       - run: PYTHONPATH=src python3 -m trilha_controle.cli executar exemplos/plano_exemplo.json --trilha /tmp/trilha.jsonl --simular || [ $? -eq 3 ]
