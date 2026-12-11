@@ -1,0 +1,90 @@
+{
+ "titulo": "trilha-controle",
+ "etiqueta": "Sistemas · Controle e auditoria",
+ "endereco": "https://lucasdoreac.github.io/trilha-controle/",
+ "resumo": "Roda um plano em etapas sem repetir o que já foi feito, para antes do que é arriscado até uma pessoa assinar com a chave SSH e anota tudo numa trilha que acusa adulteração.",
+ "descricao": "Roda um plano em etapas, para antes do arriscado até uma pessoa assinar e anota tudo.",
+ "acoes": [
+  {
+   "texto": "Abrir repositório",
+   "url": "https://github.com/Lucasdoreac/trilha-controle"
+  },
+  {
+   "texto": "Ver no portfólio",
+   "url": "https://lucasdoreac.github.io/trabalho/trilha-controle/"
+  }
+ ],
+ "numeros": [
+  {
+   "valor": "15 de 15",
+   "texto": "Ataques barrados ou comportamentos corretos: aprovação forjada, copiada ou reaproveitada, corte, apagamento, edição e gravações simultâneas.",
+   "prova": "provas/ataques.py",
+   "data": "2026-12-11"
+  },
+  {
+   "valor": "0",
+   "texto": "Etapas repetidas quando o plano rodou de novo.",
+   "prova": "linha de comando, segunda execução",
+   "data": "2026-12-11"
+  },
+  {
+   "valor": "5 ms",
+   "texto": "Tempo médio por etapa no plano de exemplo, com comandos reais.",
+   "prova": "trilha_controle metricas",
+   "data": "2026-12-11"
+  }
+ ],
+ "cartoes": [
+  {
+   "titulo": "Não repete",
+   "texto": "Etapa concluída é pulada. Se ela mudar depois de concluída, o plano é recusado."
+  },
+  {
+   "titulo": "Para antes do risco",
+   "texto": "Risco alto, irreversível ou etapa interrompida no meio espera a assinatura de quem está na lista de aprovadores."
+  },
+  {
+   "titulo": "Anota tudo",
+   "texto": "Cada linha guarda o resumo da anterior, e uma âncora fora da pasta guarda o tamanho e o último resumo."
+  }
+ ],
+ "afirmacoes": [
+  {
+   "texto": "Executa os comandos",
+   "estado": "provado",
+   "prova": "O plano de exemplo rodou uname e test de verdade; ação sem comando virou falha.",
+   "data": "2026-12-11"
+  },
+  {
+   "texto": "A aprovação é de uma pessoa",
+   "estado": "provado",
+   "prova": "Chave de intruso assinando como Hako foi recusada; aprovação copiada de outra trilha ou de comando trocado não executou.",
+   "data": "2026-12-11"
+  },
+  {
+   "texto": "Acusa adulteração",
+   "estado": "provado",
+   "prova": "Edição, corte do fim, apagamento e evento forjado foram acusados.",
+   "data": "2026-12-11"
+  },
+  {
+   "texto": "Resiste a quem controla o computador",
+   "estado": "parcial",
+   "prova": "Quem pode reescrever trilha e âncora juntas apaga o rastro; as aprovações continuam protegidas pela assinatura.",
+   "data": "2026-12-11"
+  }
+ ],
+ "fontes": [
+  {
+   "nome": "ssh-keygen, assinatura com -Y sign e -Y verify",
+   "url": "https://man.openbsd.org/ssh-keygen.1",
+   "data": "2026-12-11"
+  },
+  {
+   "nome": "Código e testes",
+   "url": "https://github.com/Lucasdoreac/trilha-controle",
+   "data": "2026-12-11"
+  }
+ ],
+ "comando": "PYTHONPATH=src python3 -m trilha_controle executar exemplos/plano_exemplo.json --trilha /tmp/trilha.jsonl --simular\nuv run --with pytest pytest -q"
+}

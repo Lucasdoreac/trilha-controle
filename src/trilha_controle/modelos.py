@@ -24,6 +24,11 @@ class EtapaPlano:
     chave_idempotencia: str
     depende_de: list[str] = field(default_factory=list)
     parametros: dict[str, Any] = field(default_factory=dict)
+    comando: list[str] = field(default_factory=list)
+    limite_s: float = 300.0
+
+    def para_dict(self) -> dict[str, Any]:
+        return {**asdict(self), "risco": self.risco.value}
 
 
 @dataclass(frozen=True)
@@ -41,6 +46,7 @@ class EventoTrilha:
     ator: str
     hash_anterior: str
     hash_atual: str
+    dados: dict[str, Any] = field(default_factory=dict)
 
     def para_dict(self) -> dict[str, Any]:
         return asdict(self)
