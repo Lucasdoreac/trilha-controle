@@ -19,7 +19,7 @@ plano JSON ─▶ executor.py  ordena dependências, pula o concluído, roda o c
 
 ## 3. Requisitos e testes que os provam
 
-Todos os testes ficam em `tests/test_trilha.py`.
+Os testes do núcleo ficam em `tests/test_trilha.py`.
 
 | Código | Requisito | Teste |
 |---|---|---|
@@ -52,3 +52,17 @@ Todos os testes ficam em `tests/test_trilha.py`.
 
 - Projeto: <https://lucasdoreac.github.io/trilha-controle/>
 - Portfólio: <https://lucasdoreac.github.io/trabalho/trilha-controle/>
+
+## 8. Integração com Harness² · 11/12/2026
+
+`executar_tarefa` importa o registro de uma tarefa com resumo válido e exige aprovação para gravar sua experiência na biblioteca. A assinatura abrange a árvore escolhida, os campos da experiência, a execução e o destino. O módulo é opcional.
+
+| Verificação | Resultado |
+|---|---|
+| Modos paralelo e sequencial, uma tarefa por modo, k = 2 | 4 propostas, 8 execuções (incluindo bases e finais), 2 composições, 1 escolha e 1 adoção por modo. 35 eventos íntegros em cada trilha. |
+| Aprovar e chamar o motor mais duas vezes | Primeira retomada grava a entrada. Segunda preserva a data de gravação do índice e a trilha inteira. Zero novas execuções ou chamadas ao editor nas duas. |
+| Lição alterada depois da assinatura | A biblioteca continua vazia e o motor pede outra assinatura. |
+| Interrupção ao importar os registros do resumo | A retomada pula o registro concluído e completa os restantes. |
+| Trilha cortada | A integração recusa o ciclo antes de executar a tarefa. |
+
+As verificações estão em `tests/test_harness2.py` e `provas/ciclo.py`. [Escopo e condições de retomada](docs/HARNESS2.md).

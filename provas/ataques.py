@@ -11,7 +11,8 @@ from trilha_controle.executor import executar_plano, aprovar_etapa, carregar_pla
 from trilha_controle.trilha import verificar_integridade, caminho_ancora, calcular_hash_evento, registrar_evento
 from trilha_controle.aprovacao import AprovacaoInvalida
 
-W = Path(tempfile.mkdtemp())
+temporario = tempfile.TemporaryDirectory()
+W = Path(temporario.name)
 os.environ['TRILHA_CONTROLE_ESTADO'] = str(W / 'ancoras')
 
 

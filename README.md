@@ -30,7 +30,7 @@ O arquivo `aprovadores` segue o formato `allowed_signers` do SSH:
 Hako namespaces="trilha-controle" ssh-ed25519 AAAA...
 ```
 
-`--simular` mostra o que rodaria, sem executar nem gravar. Testes: `uv run --with pytest pytest -q` (21 testes).
+`--simular` mostra o que rodaria, sem executar nem gravar. Testes: `uv run --with pytest pytest -q` (24 testes com a fonte local do Harness²).
 
 ## Como funciona
 
@@ -43,6 +43,10 @@ Hako namespaces="trilha-controle" ssh-ed25519 AAAA...
 ## O que foi medido (11/12/2026)
 
 15 de 15 ataques barrados ou comportamentos corretos, entre eles: chave de intruso assinando como Hako, aprovação forjada com hash e âncora refeitos, aprovação reaproveitada depois de trocar o comando, aprovação copiada de outra trilha, corte do fim, apagamento total, edição de um evento, ação sem comando e oito gravações simultâneas. A versão anterior aceitava qualquer nome como aprovador, anotava "concluída" sem executar nada e não percebia o fim cortado.
+
+## Uso com Harness²
+
+Em 11/12/2026, o demonstrador local rodou nos modos paralelo e sequencial. Em cada modo, a biblioteca recebeu uma entrada após a assinatura SSH. Duas retomadas pelo motor acrescentaram zero execuções. Para repetir no ambiente preparado, rode `./provas/rodar.sh`. [Preparo, uso e limites da integração](docs/HARNESS2.md).
 
 ## Limites
 
