@@ -8,8 +8,21 @@ version = "0.1.0"
 description = "Motor declarativo de execução idempotente com política de risco, barreira humana e trilha criptográfica SHA-256."
 readme = "README.md"
 requires-python = ">=3.11"
-license = {text = "MIT"}
-authors = [{name = "Lucas Dórea Cardoso"}]
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{name = "lucasdoreac"}]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: System :: Systems Administration",
+]
+urls = {Homepage = "https://lucasdoreac.github.io/trilha-controle/", Repository = "https://github.com/Lucasdoreac/trilha-controle", Issues = "https://github.com/Lucasdoreac/trilha-controle/issues"}
 dependencies = []
 
 [project.scripts]
