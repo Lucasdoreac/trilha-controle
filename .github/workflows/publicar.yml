@@ -1,0 +1,25 @@
+name: Publicar no PyPI
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v7
+      - name: Construir pacote
+        run: uv build
+      - name: Conferir distribuições
+        run: uvx twine check dist/*
+      - name: Publicar no PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
