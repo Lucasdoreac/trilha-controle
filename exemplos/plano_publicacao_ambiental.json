@@ -1,0 +1,21 @@
+{
+  "etapas": [
+    {
+      "id": "validar-manifesto",
+      "acao": "validar_manifesto",
+      "risco": "baixo",
+      "chave_idempotencia": "inpe-2025-validacao-v1",
+      "comando": ["python3", "provas/validar_pacote_ambiental.py"],
+      "limite_s": 30
+    },
+    {
+      "id": "publicar-staging",
+      "acao": "publicar_staging",
+      "risco": "alto",
+      "chave_idempotencia": "inpe-2025-publicacao-staging-v1",
+      "depende_de": ["validar-manifesto"],
+      "comando": ["python3", "provas/publicar_pacote_ambiental.py"],
+      "limite_s": 30
+    }
+  ]
+}
