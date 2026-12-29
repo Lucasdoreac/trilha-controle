@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
-from .aprovacao import AprovacaoInvalida
+from .aprovacao import AprovacaoInvalida, diretorio_efetivo, resumo_etapa
 from .executor import EtapaFalhou, PlanoDivergente, aprovar_etapa, calcular_metricas, carregar_plano, executar_plano
 from .trilha import TrilhaInvalida, verificar_integridade
 
@@ -29,6 +30,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--por", required=True)
     ap.add_argument("--chave", type=Path, required=True, help="Chave SSH privada de quem aprova (use uma com senha).")
     ap.add_argument("--aprovadores", type=Path, required=True, help="Arquivo allowed_signers do SSH.")
+    ap.add_argument("--decisao", choices=("executar_novamente", "reconhecer_como_feito"),
+                    help="Decisão explícita e assinada para etapa interrompida.")
 
     vf = sub.add_parser("verificar", help="Verifica integridade criptográfica da trilha.")
     vf.add_argument("trilha", type=Path)
@@ -59,7 +62,20 @@ def _despachar(args: argparse.Namespace) -> int:
             print(f"Etapa não encontrada no plano: {args.etapa}", file=sys.stderr)
             return 1
         etapa = etapas[args.etapa]
-        aprovar_etapa(args.trilha, etapa, args.por, args.chave, args.aprovadores)
+        print(
+            f"Ação a assinar: {etapa.acao}; risco: {etapa.risco.value}; motivo: {etapa.id}; "
+            f"decisão: {args.decisao or 'aprovação normal'}; "
+            f"execução: {json.dumps(etapa.comando, ensure_ascii=False)}; "
+            f"conferência: {json.dumps(etapa.conferir, ensure_ascii=False)}; "
+            f"entradas: {', '.join(etapa.entradas) or 'nenhuma'}; "
+            f"parâmetros: {json.dumps(etapa.parametros, ensure_ascii=False)}; "
+            f"pasta: {diretorio_efetivo(etapa, args.plano.parent)}; "
+            f"ambiente: {json.dumps({n: os.environ.get(n) for n in etapa.ambiente}, ensure_ascii=False)}; "
+            f"segredos (valor não mostrado nem conferido): {', '.join(etapa.segredos) or 'nenhum'}; "
+            f"resumo SHA-256: {resumo_etapa(etapa, args.plano.parent)}",
+            flush=True,
+        )
+        aprovar_etapa(args.trilha, etapa, args.por, args.chave, args.aprovadores, args.plano.parent, args.decisao)
         print(f"Aprovação registrada para '{etapa.id}' por {args.por}.")
         return 0
 
