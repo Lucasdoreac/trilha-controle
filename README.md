@@ -30,7 +30,7 @@ O arquivo `aprovadores` segue o formato `allowed_signers` do SSH:
 Hako namespaces="trilha-controle" ssh-ed25519 AAAA...
 ```
 
-`--simular` mostra o que rodaria, sem executar nem gravar. Testes: `HARNESS2_FONTE=.venv/fontes/harness2 uv run --offline --with pytest pytest -q` (42 testes com a fonte local do Harness²).
+`--simular` mostra o que rodaria, sem executar nem gravar: não cria a trava, não recupera a trilha e não mexe na âncora. Se houver gravação não confirmada, ela aparece em `pendencias`. Testes: `HARNESS2_FONTE=.venv/fontes/harness2 uv run --offline --with pytest pytest -q` (64 testes com a fonte local do Harness²).
 
 ## Como funciona
 
@@ -43,13 +43,23 @@ Hako namespaces="trilha-controle" ssh-ed25519 AAAA...
 - **A aprovação é de uma pessoa.** A assinatura SSH fica presa a esta trilha, a esta posição e ao conteúdo efetivo declarado da etapa. Entradas declaradas, diretório de trabalho e variáveis de `ambiente` entram no resumo; trocar qualquer um deles depois do sim exige nova aprovação. Para `segredos`, só o nome entra no resumo, então mudanças no valor não são detectadas. As dependências precisam estar concluídas e as entradas declaradas precisam existir antes da assinatura. Entrada relativa vale a partir da pasta em que o comando roda: `diretorio_trabalho`, se declarado, ou a pasta atual. Antes de assinar, a tela mostra parâmetros, pasta e valores de `ambiente`; ponha em `segredos` o que não pode aparecer.
 - **Erros de ações Python não expõem a mensagem da exceção** na trilha; fica registrado somente o tipo.
 - **A trilha acusa adulteração.** Cada linha guarda o resumo SHA-256 da anterior, e uma âncora fora da pasta (`~/.local/state/trilha-controle/`, ou `TRILHA_CONTROLE_ESTADO`) guarda o tamanho e o último resumo. Uma trava de arquivo impede que duas execuções escrevam ao mesmo tempo.
-- **A gravação recupera dois cortes testados.** A âncora mantém o evento exato pendente até a linha JSONL ser confirmada. A abertura completa o evento se a queda ocorreu depois da âncora ou confirma a linha se ocorreu depois da escrita. `verificar` também recusa uma conclusão sem início correspondente.
+- **A gravação recupera cortes testados.** A âncora mantém o evento exato pendente até a linha JSONL estar gravada com o terminador e sincronizada. A abertura fora da simulação (executar, aprovar, verificar ou métricas) completa o que faltar somente se o fim do arquivo for o começo exato desse evento; qualquer diferença é recusada sem escrever e sem executar. `verificar` também recusa uma conclusão sem início correspondente.
 
 ## O que foi medido (11/12/2026 e 23/12/2026)
 
 15 de 15 ataques barrados ou comportamentos corretos, entre eles: chave de intruso assinando como Hako, aprovação forjada com hash e âncora refeitos, aprovação reaproveitada depois de trocar o comando, aprovação copiada de outra trilha, corte do fim, apagamento total, edição de um evento, ação sem comando e oito gravações simultâneas. A versão anterior aceitava qualquer nome como aprovador, anotava "concluída" sem executar nada e não percebia o fim cortado.
 
-Em 23/12/2026, os testes confirmaram que alterar entrada ou variável de `ambiente` depois da aprovação invalida a assinatura, uma dependência pendente impede aprovar, o valor em `segredos` não entra no resumo, dois cortes de gravação são recuperados, conclusão sem início é recusada, efeito presente é reconciliado e processo descendente é encerrado no estouro. A prova completa passou com a fonte local do Harness²: `HARNESS2_FONTE=/Users/lucascardoso/gh-personal/repos/trilha-controle/.venv/fontes/harness2 ./provas/rodar.sh` (37 testes, 15/15 ataques/comportamentos e dois ciclos com 35 eventos íntegros cada). Ainda não foram medidos destinos remotos, queda de energia, escrita parcial da linha, nem destino que implemente deduplicação real por `TRILHA_CHAVE`.
+Em 23/12/2026, os testes confirmaram que alterar entrada ou variável de `ambiente` depois da aprovação invalida a assinatura, uma dependência pendente impede aprovar, o valor em `segredos` não entra no resumo, dois cortes de gravação são recuperados, conclusão sem início é recusada, efeito presente é reconciliado e processo descendente é encerrado no estouro. A prova completa passou com a fonte local do Harness²: `HARNESS2_FONTE=.venv/fontes/harness2 ./provas/rodar.sh` (37 testes, 15/15 ataques/comportamentos e dois ciclos com 35 eventos íntegros cada). Ainda não foram medidos destinos remotos, queda de energia, escrita parcial da linha, nem destino que implemente deduplicação real por `TRILHA_CHAVE`.
+
+## Trilhas criadas por versões anteriores
+
+Nada é migrado nem reescrito. Uma trilha íntegra continua sendo lida, e a aprovação de etapa sem os campos novos mantém o mesmo resumo. Passam a ser recusados ou a exigir ação:
+
+- evento `concluida`, `falha`, `incerta` ou `reconciliada` sem o `iniciada` correspondente (por exemplo, registrado à mão com `registrar_evento`): a trilha inteira é recusada;
+- última linha sem terminador e sem evento pendente na âncora: recusada;
+- etapa interrompida: a aprovação antiga, sem `--decisao`, não libera; é preciso assinar uma decisão.
+
+Uma trilha recusada fica como está no disco. Guarde-a como registro e use um caminho novo, depois de conferir no destino o que já foi feito: a trilha nova não sabe das etapas concluídas na antiga.
 
 ## Uso com Harness²
 

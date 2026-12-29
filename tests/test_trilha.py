@@ -481,3 +481,187 @@ def test_simulacao_nao_grava_nem_executa(tmp_path: Path) -> None:
 def test_plano_com_chave_repetida_e_recusado(tmp_path: Path) -> None:
     p, t = plano(tmp_path, {"id": "a", "acao": "x", "risco": "baixo"}, {"id": "a", "acao": "y", "risco": "baixo"})
     assert main(["executar", str(p), "--trilha", str(t)]) == 1
+
+
+def retrato(raiz: Path) -> dict[str, tuple[bytes, int]]:
+    """Todo arquivo e pasta sob a raiz: bytes e hora de modificação."""
+    return {
+        str(p.relative_to(raiz)): (p.read_bytes() if p.is_file() else b"", p.stat().st_mtime_ns)
+        for p in sorted(raiz.rglob("*"))
+    }
+
+
+def nota(trilha: Path, chave: str, detalhe: str = "inicial") -> None:
+    registrar_evento(trilha, etapa_id=chave, chave_idempotencia=chave, tipo="nota", risco="baixo", detalhe=detalhe)
+
+
+def deixar_pendente(trilha: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[bytes, bytes]:
+    """Simula queda antes de confirmar a âncora; devolve (linhas já confirmadas, linha pendente com LF)."""
+    import trilha_controle.trilha as modulo
+
+    nota(trilha, "a")
+    antes = trilha.read_bytes()
+    original = modulo._gravar_ancora
+
+    def cair_na_confirmacao(caminho: Path, seq: int, resumo: str, pendente: dict | None = None) -> None:
+        if pendente is None:
+            raise RuntimeError("queda simulada")
+        original(caminho, seq, resumo, pendente)
+
+    with monkeypatch.context() as m:
+        m.setattr(modulo, "_gravar_ancora", cair_na_confirmacao)
+        with pytest.raises(RuntimeError, match="queda simulada"):
+            nota(trilha, "b", "ação pendente")
+    return antes, trilha.read_bytes()[len(antes):]
+
+
+def pendencia_na_ancora(trilha: Path) -> bool:
+    from trilha_controle.trilha import caminho_ancora
+
+    return "pendente" in json.loads(caminho_ancora(trilha).read_text())
+
+
+CORTES = {
+    "nada": lambda linha: 0,
+    "um_byte": lambda linha: 1,
+    "no_meio_de_um_acento": lambda linha: linha.index("ç".encode()) + 1,
+    "json_completo_sem_lf": lambda linha: len(linha) - 1,
+    "linha_inteira": len,
+}
+
+
+@pytest.mark.parametrize("corte", CORTES)
+def test_simulacao_nao_escreve_e_indica_a_pendencia(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, corte: str) -> None:
+    from trilha_controle.trilha import caminho_ancora
+
+    p, t = plano(tmp_path, {"id": "ler", "acao": "ler", "risco": "baixo", "comando": anotar(tmp_path, "ler")})
+    antes, linha = deixar_pendente(t, monkeypatch)
+    t.write_bytes(antes + linha[:CORTES[corte](linha)])
+    caminho_ancora(t).with_suffix(".lock").write_text("marca")
+    inicial = retrato(tmp_path)
+    resumo = executar_plano(p, t, simular=True)
+    assert retrato(tmp_path) == inicial
+    assert resumo["simuladas"] == ["ler"]
+    assert len(resumo["pendencias"]) == 1
+
+
+def test_simulacao_sem_trilha_nao_cria_pasta_trava_nem_arquivo(tmp_path: Path) -> None:
+    p, t = plano(tmp_path, {"id": "ler", "acao": "ler", "risco": "baixo", "comando": anotar(tmp_path, "ler")})
+    inicial = retrato(tmp_path)
+    assert main(["executar", str(p), "--trilha", str(t), "--simular"]) == 0
+    assert retrato(tmp_path) == inicial
+
+
+@pytest.mark.parametrize("corte", CORTES)
+def test_recupera_cauda_compativel_e_termina_a_linha(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, corte: str) -> None:
+    t = tmp_path / "eventos.jsonl"
+    antes, linha = deixar_pendente(t, monkeypatch)
+    t.write_bytes(antes + linha[:CORTES[corte](linha)])
+    assert verificar_integridade(t)[0]
+    assert t.read_bytes() == antes + linha
+    assert not pendencia_na_ancora(t)
+    nota(t, "c", "depois")
+    ok, motivo = verificar_integridade(t)
+    assert ok, motivo
+    assert t.read_bytes().startswith(antes + linha)
+
+
+@pytest.mark.parametrize("estrago", ["cauda_estranha", "json_alterado_sem_lf", "sobra_depois_da_linha", "anterior_sem_lf"])
+def test_cauda_incompativel_falha_sem_escrever(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, estrago: str) -> None:
+    t = tmp_path / "eventos.jsonl"
+    antes, linha = deixar_pendente(t, monkeypatch)
+    t.write_bytes({
+        "cauda_estranha": antes + b'{"seq": 99',
+        "json_alterado_sem_lf": antes + linha[:-1].replace(b"pendente", b"pendentX"),
+        "sobra_depois_da_linha": antes + linha + b"{",
+        "anterior_sem_lf": antes[:-1],
+    }[estrago])
+    inicial = retrato(tmp_path)
+    assert not verificar_integridade(t)[0]
+    with pytest.raises(TrilhaInvalida):
+        nota(t, "c")
+    atual = retrato(tmp_path)
+    assert {k: v[0] for k, v in atual.items()} == {k: v[0] for k, v in inicial.items()}
+    assert pendencia_na_ancora(t)
+
+
+def test_sem_pendencia_linha_sem_lf_e_recusada(tmp_path: Path) -> None:
+    t = tmp_path / "eventos.jsonl"
+    nota(t, "a")
+    t.write_bytes(t.read_bytes()[:-1])
+    dados = t.read_bytes()
+    with pytest.raises(TrilhaInvalida):
+        nota(t, "b")
+    assert t.read_bytes() == dados
+
+
+@pytest.mark.parametrize("falha", ["ao_sincronizar", "ao_confirmar"])
+def test_queda_durante_a_recuperacao_mantem_a_pendencia(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, falha: str) -> None:
+    import trilha_controle.trilha as modulo
+
+    t = tmp_path / "eventos.jsonl"
+    antes, linha = deixar_pendente(t, monkeypatch)
+    t.write_bytes(antes + linha[:-1])
+
+    def cair(*_: object) -> None:
+        raise OSError("queda simulada")
+
+    with monkeypatch.context() as m:
+        if falha == "ao_sincronizar":
+            m.setattr(modulo.os, "fsync", cair)
+        else:
+            m.setattr(modulo, "_gravar_ancora", cair)
+        with pytest.raises(OSError):
+            modulo.ler_eventos(t)
+    assert pendencia_na_ancora(t)
+    assert verificar_integridade(t)[0]
+    assert t.read_bytes() == antes + linha
+
+
+@pytest.mark.parametrize("compativel", [True, False])
+def test_queda_ao_gravar_a_conclusao_nao_repete_o_efeito(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, compativel: bool) -> None:
+    import trilha_controle.trilha as modulo
+
+    p, t = plano(tmp_path, {"id": "agir", "acao": "agir", "risco": "baixo", "comando": anotar(tmp_path, "agir")})
+    original = modulo._gravar_ancora
+    queda = {}
+
+    def cair_ao_confirmar_conclusao(caminho: Path, seq: int, resumo: str, pendente: dict | None = None) -> None:
+        if pendente is None and queda:
+            raise RuntimeError("queda simulada")
+        if pendente is not None and pendente["tipo"] == "concluida":
+            queda["sim"] = True
+        original(caminho, seq, resumo, pendente)
+
+    with monkeypatch.context() as m:
+        m.setattr(modulo, "_gravar_ancora", cair_ao_confirmar_conclusao)
+        with pytest.raises(RuntimeError, match="queda simulada"):
+            executar_plano(p, t)
+    cortado = t.read_bytes()[:-20]
+    t.write_bytes(cortado if compativel else cortado + b"X")
+    if compativel:
+        assert executar_plano(p, t)["idempotentes"] == ["agir"]
+    else:
+        with pytest.raises(TrilhaInvalida):
+            executar_plano(p, t)
+    assert efeitos(tmp_path) == ["agir"]
+
+
+@pytest.mark.parametrize("simular", [True, False])
+def test_conclusao_forjada_pendente_e_recusada_sem_escrever(tmp_path: Path, simular: bool) -> None:
+    from trilha_controle.trilha import caminho_ancora
+
+    p, t = plano(tmp_path, {"id": "agir", "acao": "agir", "risco": "baixo", "comando": anotar(tmp_path, "agir")})
+    nota(t, "a")
+    ultimo = json.loads(t.read_text().splitlines()[-1])
+    forjado = {**ultimo, "seq": ultimo["seq"] + 1, "tipo": "concluida", "chave_idempotencia": "agir",
+               "hash_anterior": ultimo["hash_atual"]}
+    del forjado["hash_atual"]
+    forjado["hash_atual"] = calcular_hash_evento(forjado)
+    caminho_ancora(t).write_text(json.dumps(
+        {"trilha": str(t.resolve()), "seq": forjado["seq"], "hash": forjado["hash_atual"], "pendente": forjado}))
+    dados, ancora = t.read_bytes(), caminho_ancora(t).read_bytes()
+    with pytest.raises(TrilhaInvalida, match="sem início"):
+        executar_plano(p, t, simular=simular)
+    assert (t.read_bytes(), caminho_ancora(t).read_bytes()) == (dados, ancora)
+    assert efeitos(tmp_path) == []

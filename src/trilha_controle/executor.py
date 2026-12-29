@@ -14,7 +14,7 @@ from typing import Any, Callable
 from .aprovacao import AprovacaoInvalida, aprovacao_vale, assinar, assinatura_confere, diretorio_efetivo, entradas_ausentes, mensagem, resumo_etapa
 from .modelos import EtapaPlano, EventoTrilha, NivelRisco
 from .politica import PoliticaExecucao
-from .trilha import _ler_conferindo, abrir_travado, anexar_travado, ler_eventos, travar
+from .trilha import abrir_travado, anexar_travado, ler_eventos, ler_sem_escrever, travar
 
 ManipuladorEtapa = Callable[[EtapaPlano], str]
 
@@ -222,8 +222,16 @@ def executar_plano(
     etapas = _ordenar_etapas(carregar_plano(caminho_plano))
     resumo: dict[str, list[str]] = {"executadas": [], "idempotentes": [], "reconciliadas": [], "aguardando_aprovacao": [], "bloqueadas_dependencia": [], "simuladas": []}
 
-    with travar(caminho_trilha):
-        eventos = _ler_conferindo(caminho_trilha) if simular else abrir_travado(caminho_trilha)
+    with travar(caminho_trilha, somente_leitura=simular):
+        if simular:
+            eventos, pendente = ler_sem_escrever(caminho_trilha)
+            if pendente is not None:
+                resumo["pendencias"] = [
+                    f"Gravação não confirmada do evento {pendente.seq} ({pendente.tipo}, etapa '{pendente.etapa_id}'); "
+                    "a simulação não recupera a trilha."
+                ]
+        else:
+            eventos = abrir_travado(caminho_trilha)
         trilha_id = eventos[0].dados["trilha_id"] if eventos else "simulacao"
         prontas: set[str] = set()
 
