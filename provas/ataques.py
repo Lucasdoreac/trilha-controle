@@ -137,10 +137,6 @@ except EtapaFalhou:
     pass
 caso('comando que sai com erro vira falha', 'falha', json.loads(t.read_text().splitlines()[-1])['tipo'])
 
-p, t = novo([{'id': 'a', 'acao': 'x', 'risco': 'baixo', 'comando': ['true']}])
-run(p, t)
-
-
 def foto(t):
     return [f.read_bytes() for f in (t, caminho_ancora(t), caminho_ancora(t).with_suffix('.lock'))]
 
@@ -162,6 +158,10 @@ for situacao in ('sem pendência', 'com pendência'):
     executar_plano(p, t, aprovadores=aut, simular=True)
     caso(f'simulação {situacao} não altera trilha, âncora nem trava', True, foto(t) == antes)
     caso(f'simulação {situacao} não executa', False, efeito.exists())
+
+
+p, t = novo([{'id': 'a', 'acao': 'x', 'risco': 'baixo', 'comando': ['true']}])
+run(p, t)
 
 
 def go(i):
