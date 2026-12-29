@@ -142,7 +142,7 @@ run(p, t)
 
 
 def go(i):
-    registrar_evento(t, etapa_id=str(i), chave_idempotencia=str(i), tipo='concluida', risco='baixo', detalhe='')
+        registrar_evento(t, etapa_id=str(i), chave_idempotencia=str(i), tipo='nota', risco='baixo', detalhe='')
 
 
 if __name__ == '__main__':

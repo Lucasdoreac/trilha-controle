@@ -25,10 +25,20 @@ class EtapaPlano:
     depende_de: list[str] = field(default_factory=list)
     parametros: dict[str, Any] = field(default_factory=dict)
     comando: list[str] = field(default_factory=list)
+    conferir: list[str] = field(default_factory=list)
     limite_s: float = 300.0
+    entradas: list[str] = field(default_factory=list)
+    ambiente: list[str] = field(default_factory=list)
+    segredos: list[str] = field(default_factory=list)
+    diretorio_trabalho: str | None = None
 
     def para_dict(self) -> dict[str, Any]:
-        return {**asdict(self), "risco": self.risco.value}
+        dados = {**asdict(self), "risco": self.risco.value}
+        for campo in ("entradas", "ambiente", "segredos", "diretorio_trabalho", "conferir"):
+            valor = dados[campo]
+            if not valor:
+                dados.pop(campo)
+        return dados
 
 
 @dataclass(frozen=True)

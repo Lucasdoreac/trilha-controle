@@ -44,12 +44,15 @@ def travar(trilha: Path) -> Iterator[None]:
         yield
 
 
-def _gravar_ancora(trilha: Path, seq: int, resumo: str) -> None:
+def _gravar_ancora(trilha: Path, seq: int, resumo: str, pendente: dict[str, Any] | None = None) -> None:
     destino = caminho_ancora(trilha)
     destino.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     temporario = destino.with_suffix(".tmp")
     with temporario.open("w", encoding="utf-8") as arq:
-        json.dump({"trilha": str(trilha.resolve()), "seq": seq, "hash": resumo}, arq)
+        estado = {"trilha": str(trilha.resolve()), "seq": seq, "hash": resumo}
+        if pendente is not None:
+            estado["pendente"] = pendente
+        json.dump(estado, arq)
         arq.flush()
         os.fsync(arq.fileno())
     temporario.replace(destino)
@@ -62,9 +65,12 @@ def _ler_conferindo(caminho: Path) -> list[EventoTrilha]:
     except ValueError as exc:
         raise TrilhaInvalida(f"Âncora ilegível: {ancora_arq}") from exc
     if not caminho.exists():
-        if ancora:
+        if not ancora:
+            return []
+        if not ancora.get("pendente"):
             raise TrilhaInvalida(f"A trilha foi apagada: a âncora registra {ancora['seq']} eventos.")
-        return []
+        caminho.parent.mkdir(parents=True, exist_ok=True)
+        caminho.touch()
 
     eventos: list[EventoTrilha] = []
     anterior = HASH_GENESIS
@@ -86,9 +92,74 @@ def _ler_conferindo(caminho: Path) -> list[EventoTrilha]:
 
     if ancora is None:
         raise TrilhaInvalida("Trilha sem âncora: não há como saber se ela foi cortada ou reescrita.")
+    pendente = ancora.get("pendente")
+    if pendente is not None:
+        try:
+            evento_pendente = EventoTrilha(**pendente)
+        except (TypeError, ValueError) as exc:
+            raise TrilhaInvalida("Evento pendente da âncora é inválido.") from exc
+        base_pendente = {k: v for k, v in pendente.items() if k != "hash_atual"}
+        sequencia_esperada = len(eventos) + 1
+        linha_ja_gravada = bool(eventos and evento_pendente.seq == len(eventos)
+                                and eventos[-1].hash_atual == evento_pendente.hash_atual)
+        if linha_ja_gravada:
+            hash_anterior_esperado = eventos[-2].hash_atual if len(eventos) > 1 else HASH_GENESIS
+        else:
+            hash_anterior_esperado = eventos[-1].hash_atual if eventos else HASH_GENESIS
+        if (evento_pendente.seq != sequencia_esperada and not linha_ja_gravada
+                or evento_pendente.hash_anterior != hash_anterior_esperado
+                or calcular_hash_evento(base_pendente) != evento_pendente.hash_atual):
+            raise TrilhaInvalida("Evento pendente não continua a trilha íntegra.")
+        if ancora.get("seq") != evento_pendente.seq or ancora.get("hash") != evento_pendente.hash_atual:
+            raise TrilhaInvalida("Evento pendente diverge da âncora.")
+        if not linha_ja_gravada:
+            with caminho.open("a", encoding="utf-8") as arq:
+                arq.write(json.dumps(evento_pendente.para_dict(), ensure_ascii=False) + "\n")
+                arq.flush()
+                os.fsync(arq.fileno())
+            eventos.append(evento_pendente)
+        _gravar_ancora(caminho, evento_pendente.seq, evento_pendente.hash_atual)
     if ancora["seq"] != len(eventos) or ancora["hash"] != anterior:
-        raise TrilhaInvalida(f"A trilha foi cortada, estendida ou reescrita: a âncora registra {ancora['seq']} eventos e o arquivo tem {len(eventos)}.")
+        if pendente is not None and ancora["seq"] == len(eventos) and ancora["hash"] == eventos[-1].hash_atual:
+            anterior = eventos[-1].hash_atual
+        else:
+            raise TrilhaInvalida(f"A trilha foi cortada, estendida ou reescrita: a âncora registra {ancora['seq']} eventos e o arquivo tem {len(eventos)}.")
+    _validar_semantica(eventos)
     return eventos
+
+
+def _validar_semantica(eventos: list[EventoTrilha]) -> None:
+    """Recusa conclusões que não tenham uma execução iniciada na mesma chave."""
+    iniciadas: dict[str, bool] = {}
+    concluidas: set[str] = set()
+    incertas: set[str] = set()
+    for evento in eventos:
+        chave = evento.chave_idempotencia
+        if evento.tipo == "iniciada":
+            if chave in concluidas:
+                raise TrilhaInvalida(f"Etapa já concluída voltou a iniciar na linha {evento.seq}.")
+            iniciadas[chave] = True
+            incertas.discard(chave)
+        elif evento.tipo == "incerta":
+            if not iniciadas.get(chave):
+                raise TrilhaInvalida(f"Estado incerto sem início correspondente na linha {evento.seq}.")
+            iniciadas[chave] = False
+            incertas.add(chave)
+        elif evento.tipo == "falha":
+            if not iniciadas.get(chave):
+                raise TrilhaInvalida(f"Falha sem início correspondente na linha {evento.seq}.")
+            iniciadas[chave] = False
+        elif evento.tipo == "concluida":
+            if not iniciadas.get(chave):
+                raise TrilhaInvalida(f"Conclusão sem início correspondente na linha {evento.seq}.")
+            iniciadas[chave] = False
+            concluidas.add(chave)
+        elif evento.tipo == "reconciliada":
+            if not iniciadas.get(chave) and chave not in incertas:
+                raise TrilhaInvalida(f"Reconciliação sem início incerto correspondente na linha {evento.seq}.")
+            iniciadas[chave] = False
+            incertas.discard(chave)
+            concluidas.add(chave)
 
 
 def ler_eventos(caminho: Path) -> list[EventoTrilha]:
@@ -114,12 +185,13 @@ def anexar_travado(caminho: Path, existentes: list[EventoTrilha], **campos: Any)
         "hash_anterior": existentes[-1].hash_atual if existentes else HASH_GENESIS,
     }
     evento = EventoTrilha(hash_atual=calcular_hash_evento(base), **base)
-    # A âncora vem antes: uma queda no meio acusa divergência em vez de esconder perda.
-    _gravar_ancora(caminho, evento.seq, evento.hash_atual)
+    # A âncora guarda o evento exato enquanto ele ainda não foi confirmado no JSONL.
+    _gravar_ancora(caminho, evento.seq, evento.hash_atual, evento.para_dict())
     with caminho.open("a", encoding="utf-8") as arq:
         arq.write(json.dumps(evento.para_dict(), ensure_ascii=False) + "\n")
         arq.flush()
         os.fsync(arq.fileno())
+    _gravar_ancora(caminho, evento.seq, evento.hash_atual)
     existentes.append(evento)
     return evento
 

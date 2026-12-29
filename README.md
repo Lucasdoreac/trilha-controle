@@ -30,19 +30,26 @@ O arquivo `aprovadores` segue o formato `allowed_signers` do SSH:
 Hako namespaces="trilha-controle" ssh-ed25519 AAAA...
 ```
 
-`--simular` mostra o que rodaria, sem executar nem gravar. Testes: `uv run --with pytest pytest -q` (24 testes com a fonte local do Harness²).
+`--simular` mostra o que rodaria, sem executar nem gravar. Testes: `HARNESS2_FONTE=.venv/fontes/harness2 uv run --offline --with pytest pytest -q` (42 testes com a fonte local do Harness²).
 
 ## Como funciona
 
 - **Executa de verdade.** Cada etapa traz um `comando` (lista, sem shell, com limite de tempo). Etapa sem comando vira falha, nunca "concluída".
 - **Não repete.** Etapa concluída é pulada na rodada seguinte. Se o conteúdo dela mudar depois de concluída, o plano é recusado.
 - **Para antes do risco.** Risco alto ou irreversível espera aprovação. Etapa que começou e não terminou (queda no meio) também espera, porque pode ter agido.
-- **A aprovação é de uma pessoa.** A assinatura SSH fica presa a esta trilha, a esta posição e ao conteúdo exato da etapa. Trocar o comando depois do sim, copiar a aprovação para outra trilha ou forjar o registro não executa nada.
+- **Confere antes de repetir.** Em etapa incerta com `conferir`, a Trilha aceita somente `{"estado":"presente"}`, `{"estado":"ausente"}` ou `{"estado":"incerto"}` e registra o resultado observado. Se o efeito já existe, registra `reconciliada` e não executa de novo. Se estiver ausente ou a conferência não souber, pede uma decisão assinada.
+- **A decisão de retomada é específica.** `--decisao executar_novamente` e `--decisao reconhecer_como_feito` são assinaturas diferentes. Sem conferência, a etapa interrompida continua exigindo uma dessas escolhas. Se a etapa mudou depois da queda, a conferência não roda e só `executar_novamente` é aceito.
+- **A chave e o limite.** O comando e a conferência recebem a mesma `TRILHA_CHAVE`, estável para a trilha e a chave idempotente. No estouro de tempo, encerra o grupo com `SIGTERM` e, após 0,3 s, `SIGKILL`; registra efeito incerto e não repete automaticamente. O destino precisa respeitar a chave para deduplicar.
+- **A aprovação é de uma pessoa.** A assinatura SSH fica presa a esta trilha, a esta posição e ao conteúdo efetivo declarado da etapa. Entradas declaradas, diretório de trabalho e variáveis de `ambiente` entram no resumo; trocar qualquer um deles depois do sim exige nova aprovação. Para `segredos`, só o nome entra no resumo, então mudanças no valor não são detectadas. As dependências precisam estar concluídas e as entradas declaradas precisam existir antes da assinatura. Entrada relativa vale a partir da pasta em que o comando roda: `diretorio_trabalho`, se declarado, ou a pasta atual. Antes de assinar, a tela mostra parâmetros, pasta e valores de `ambiente`; ponha em `segredos` o que não pode aparecer.
+- **Erros de ações Python não expõem a mensagem da exceção** na trilha; fica registrado somente o tipo.
 - **A trilha acusa adulteração.** Cada linha guarda o resumo SHA-256 da anterior, e uma âncora fora da pasta (`~/.local/state/trilha-controle/`, ou `TRILHA_CONTROLE_ESTADO`) guarda o tamanho e o último resumo. Uma trava de arquivo impede que duas execuções escrevam ao mesmo tempo.
+- **A gravação recupera dois cortes testados.** A âncora mantém o evento exato pendente até a linha JSONL ser confirmada. A abertura completa o evento se a queda ocorreu depois da âncora ou confirma a linha se ocorreu depois da escrita. `verificar` também recusa uma conclusão sem início correspondente.
 
-## O que foi medido (11/12/2026)
+## O que foi medido (11/12/2026 e 23/12/2026)
 
 15 de 15 ataques barrados ou comportamentos corretos, entre eles: chave de intruso assinando como Hako, aprovação forjada com hash e âncora refeitos, aprovação reaproveitada depois de trocar o comando, aprovação copiada de outra trilha, corte do fim, apagamento total, edição de um evento, ação sem comando e oito gravações simultâneas. A versão anterior aceitava qualquer nome como aprovador, anotava "concluída" sem executar nada e não percebia o fim cortado.
+
+Em 23/12/2026, os testes confirmaram que alterar entrada ou variável de `ambiente` depois da aprovação invalida a assinatura, uma dependência pendente impede aprovar, o valor em `segredos` não entra no resumo, dois cortes de gravação são recuperados, conclusão sem início é recusada, efeito presente é reconciliado e processo descendente é encerrado no estouro. A prova completa passou com a fonte local do Harness²: `HARNESS2_FONTE=/Users/lucascardoso/gh-personal/repos/trilha-controle/.venv/fontes/harness2 ./provas/rodar.sh` (37 testes, 15/15 ataques/comportamentos e dois ciclos com 35 eventos íntegros cada). Ainda não foram medidos destinos remotos, queda de energia, escrita parcial da linha, nem destino que implemente deduplicação real por `TRILHA_CHAVE`.
 
 ## Uso com Harness²
 

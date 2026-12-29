@@ -58,8 +58,11 @@ def ana(tmp_path: Path) -> tuple[Path, Path]:
     return chave, aprovadores
 
 
-def aprovar(p: Path, t: Path, chave: Path, aprovadores: Path, por: str = "ana", etapa: str = "apagar") -> int:
-    return main(["aprovar", str(p), "--trilha", str(t), "--etapa", etapa, "--por", por, "--chave", str(chave), "--aprovadores", str(aprovadores)])
+def aprovar(p: Path, t: Path, chave: Path, aprovadores: Path, por: str = "ana", etapa: str = "apagar", decisao: str | None = None) -> int:
+    args = ["aprovar", str(p), "--trilha", str(t), "--etapa", etapa, "--por", por, "--chave", str(chave), "--aprovadores", str(aprovadores)]
+    if decisao:
+        args.extend(["--decisao", decisao])
+    return main(args)
 
 
 def test_executa_de_verdade_para_no_risco_e_nao_repete(tmp_path: Path, ana: tuple[Path, Path]) -> None:
@@ -93,6 +96,90 @@ def test_limite_de_tempo(tmp_path: Path) -> None:
     p, t = plano(tmp_path, {"id": "a", "acao": "x", "risco": "baixo", "comando": ["sleep", "5"], "limite_s": 0.1})
     with pytest.raises(EtapaFalhou, match="limite"):
         executar_plano(p, t)
+
+
+def test_estouro_de_tempo_encerra_processos_descendentes(tmp_path: Path) -> None:
+    marcador = tmp_path / "descendente-vivo"
+    codigo_filho = f"import time; time.sleep(.5); open({str(marcador)!r}, 'w').write('vivo')"
+    codigo_pai = f"import subprocess,sys,time; subprocess.Popen([sys.executable,'-c',{codigo_filho!r}]); time.sleep(10)"
+    p, t = plano(tmp_path, {"id": "a", "acao": "x", "risco": "baixo", "comando": [sys.executable, "-c", codigo_pai], "limite_s": 0.1})
+    with pytest.raises(EtapaFalhou, match="incerta"):
+        executar_plano(p, t)
+    import time as modulo_tempo
+    modulo_tempo.sleep(0.7)
+    assert not marcador.exists()
+
+
+def test_efeito_existente_e_reconciliado_sem_repetir(tmp_path: Path) -> None:
+    p, t = plano(tmp_path, {
+        "id": "publicar", "acao": "publicar", "risco": "baixo", "chave_idempotencia": "item-42",
+        "comando": anotar(tmp_path, "duplicado"),
+        "conferir": [sys.executable, "-c", f"import json,pathlib; print(json.dumps({{'estado': 'presente' if pathlib.Path({str(tmp_path / 'efeito')!r}).exists() else 'ausente'}}))"],
+    })
+
+    def efeito_e_queda(_: object) -> str:
+        anotar(tmp_path, "feito")
+        subprocess.run(anotar(tmp_path, "feito"), check=True)
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        executar_plano(p, t, manipuladores={"publicar": efeito_e_queda})
+    resultado = executar_plano(p, t)
+    assert resultado["reconciliadas"] == ["publicar"]
+    assert efeitos(tmp_path) == ["feito"]
+    assert any(json.loads(linha)["tipo"] == "conferencia" and json.loads(linha)["dados"]["estado"] == "presente" for linha in t.read_text().splitlines())
+
+
+def test_conferencia_incerta_exige_decisao_assinada(tmp_path: Path, ana: tuple[Path, Path]) -> None:
+    p, t = plano(tmp_path, {
+        "id": "publicar", "acao": "publicar", "risco": "baixo", "chave_idempotencia": "item-43",
+        "comando": anotar(tmp_path, "feito"),
+        "conferir": [sys.executable, "-c", "print('resposta inválida')"],
+    })
+
+    def interromper(_: object) -> str:
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        executar_plano(p, t, manipuladores={"publicar": interromper})
+    assert executar_plano(p, t)["aguardando_aprovacao"] == ["publicar"]
+    assert aprovar(p, t, *ana, etapa="publicar") == 1
+    assert aprovar(p, t, *ana, etapa="publicar", decisao="reconhecer_como_feito") == 0
+    resultado = executar_plano(p, t, aprovadores=ana[1])
+    assert resultado["reconciliadas"] == ["publicar"]
+    assert efeitos(tmp_path) == []
+
+
+def test_conferencia_ausente_so_reexecuta_com_decisao_assinada(tmp_path: Path, ana: tuple[Path, Path]) -> None:
+    p, t = plano(tmp_path, {
+        "id": "publicar", "acao": "publicar", "risco": "baixo", "chave_idempotencia": "item-44",
+        "comando": anotar(tmp_path, "feito"),
+        "conferir": [sys.executable, "-c", "import json; print(json.dumps({'estado':'ausente'}))"],
+    })
+
+    def interromper(_: object) -> str:
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        executar_plano(p, t, manipuladores={"publicar": interromper})
+    assert executar_plano(p, t)["aguardando_aprovacao"] == ["publicar"]
+    assert aprovar(p, t, *ana, etapa="publicar", decisao="executar_novamente") == 0
+    assert executar_plano(p, t, aprovadores=ana[1])["executadas"] == ["publicar"]
+    assert efeitos(tmp_path) == ["feito"]
+
+
+def test_chave_idempotente_e_estavel_entre_tentativas(tmp_path: Path) -> None:
+    alvo = tmp_path / "chaves"
+    primeira = f"import os,pathlib,sys; pathlib.Path({str(alvo)!r}).open('a').write(os.environ['TRILHA_CHAVE']+'\\n'); sys.exit(1)"
+    segunda = f"import os,pathlib; pathlib.Path({str(alvo)!r}).open('a').write(os.environ['TRILHA_CHAVE']+'\\n')"
+    p, t = plano(tmp_path, {"id": "a", "acao": "x", "risco": "baixo", "chave_idempotencia": "destino-45", "comando": [sys.executable, "-c", primeira]})
+    with pytest.raises(EtapaFalhou):
+        executar_plano(p, t)
+    dados = json.loads(p.read_text())
+    dados["etapas"][0]["comando"] = [sys.executable, "-c", segunda]
+    p.write_text(json.dumps(dados))
+    assert executar_plano(p, t)["executadas"] == ["a"]
+    assert len(set(alvo.read_text().splitlines())) == 1
 
 
 def test_estranho_nao_aprova_em_nome_de_ninguem(tmp_path: Path, ana: tuple[Path, Path]) -> None:
@@ -132,6 +219,174 @@ def test_aprovacao_de_outra_trilha_nao_vale(tmp_path: Path, ana: tuple[Path, Pat
     assert executar_plano(p, outra, aprovadores=ana[1])["aguardando_aprovacao"] == ["apagar"]
 
 
+def test_troca_de_arquivo_de_entrada_invalida_aprovacao(tmp_path: Path, ana: tuple[Path, Path]) -> None:
+    entrada = tmp_path / "pacote.bin"
+    entrada.write_text("versao aprovada", encoding="utf-8")
+    p, t = plano(
+        tmp_path,
+        {"id": "ler", "acao": "ler", "risco": "baixo", "comando": anotar(tmp_path, "ler")},
+        {"id": "apagar", "acao": "apagar", "risco": "irreversivel", "depende_de": ["ler"], "entradas": [str(entrada)], "comando": anotar(tmp_path, "apagar")},
+    )
+    executar_plano(p, t)
+    assert aprovar(p, t, *ana) == 0
+    entrada.write_text("versao trocada", encoding="utf-8")
+    assert executar_plano(p, t, aprovadores=ana[1])["aguardando_aprovacao"] == ["apagar"]
+    assert "apagar" not in efeitos(tmp_path)
+
+
+def test_troca_de_ambiente_invalida_aprovacao(tmp_path: Path, ana: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TRILHA_DESTINO", "destino-aprovado")
+    codigo = f"import os; open({str(tmp_path / 'destino')!r}, 'w').write(os.environ['TRILHA_DESTINO'])"
+    p, t = plano(
+        tmp_path,
+        {"id": "ler", "acao": "ler", "risco": "baixo", "comando": anotar(tmp_path, "ler")},
+        {"id": "apagar", "acao": "publicar", "risco": "irreversivel", "depende_de": ["ler"], "ambiente": ["TRILHA_DESTINO"], "comando": [sys.executable, "-c", codigo]},
+    )
+    executar_plano(p, t)
+    assert aprovar(p, t, *ana) == 0
+    monkeypatch.setenv("TRILHA_DESTINO", "destino-trocado")
+    assert executar_plano(p, t, aprovadores=ana[1])["aguardando_aprovacao"] == ["apagar"]
+    assert not (tmp_path / "destino").exists()
+
+
+def test_valor_de_segredo_nao_entra_no_resumo_da_aprovacao(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from trilha_controle.aprovacao import resumo_etapa
+    from trilha_controle.modelos import EtapaPlano, NivelRisco
+
+    etapa = EtapaPlano(id="publicar", acao="publicar", risco=NivelRisco.ALTO, chave_idempotencia="publicar-v1", segredos=["TOKEN_PUBLICACAO"])
+    monkeypatch.setenv("TOKEN_PUBLICACAO", "segredo-um")
+    primeiro = resumo_etapa(etapa, tmp_path)
+    monkeypatch.setenv("TOKEN_PUBLICACAO", "segredo-dois")
+    segundo = resumo_etapa(etapa, tmp_path)
+    assert primeiro == segundo
+
+
+@pytest.mark.parametrize("queda", ["apos_ancora", "apos_linha"])
+def test_recupera_gravacao_interrompida_da_trilha(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, queda: str) -> None:
+    import trilha_controle.trilha as modulo_trilha
+
+    trilha = tmp_path / "eventos.jsonl"
+    modulo_trilha.registrar_evento(trilha, etapa_id="a", chave_idempotencia="a", tipo="nota", risco="baixo", detalhe="inicial")
+    gravar_original = modulo_trilha._gravar_ancora
+    chamadas = 0
+
+    def interromper(caminho: Path, seq: int, resumo: str, pendente: dict | None = None) -> None:
+        nonlocal chamadas
+        chamadas += 1
+        if queda == "apos_ancora" and chamadas == 1:
+            gravar_original(caminho, seq, resumo, pendente)
+            raise RuntimeError("queda simulada")
+        if queda == "apos_linha" and chamadas == 2:
+            raise RuntimeError("queda simulada")
+        gravar_original(caminho, seq, resumo, pendente)
+
+    monkeypatch.setattr(modulo_trilha, "_gravar_ancora", interromper)
+    with pytest.raises(RuntimeError, match="queda simulada"):
+        modulo_trilha.registrar_evento(trilha, etapa_id="b", chave_idempotencia="b", tipo="nota", risco="baixo", detalhe="pendente")
+    monkeypatch.setattr(modulo_trilha, "_gravar_ancora", gravar_original)
+    eventos = modulo_trilha.ler_eventos(trilha)
+    assert [evento.detalhe for evento in eventos].count("pendente") == 1
+    assert verificar_integridade(trilha)[0]
+
+
+def test_verificar_recusa_conclusao_sem_inicio(tmp_path: Path) -> None:
+    trilha = tmp_path / "eventos.jsonl"
+    registrar_evento(trilha, etapa_id="publicar", chave_idempotencia="publicar-v1", tipo="concluida", risco="alto", detalhe="falso positivo")
+    ok, motivo = verificar_integridade(trilha)
+    assert not ok
+    assert "sem início" in motivo
+
+
+def test_aprovacao_nao_pode_anteceder_dependencia_concluida(tmp_path: Path, ana: tuple[Path, Path]) -> None:
+    p, t = plano(
+        tmp_path,
+        {"id": "ler", "acao": "ler", "risco": "baixo", "comando": ["false"]},
+        {"id": "apagar", "acao": "apagar", "risco": "irreversivel", "depende_de": ["ler"], "comando": anotar(tmp_path, "apagar")},
+    )
+    with pytest.raises(EtapaFalhou):
+        executar_plano(p, t)
+    assert aprovar(p, t, *ana) == 1
+    assert "apagar" not in efeitos(tmp_path)
+
+
+def test_erro_de_funcao_nao_vaza_mensagem_secreta(tmp_path: Path) -> None:
+    marcador = "VALOR-SENSIVEL-NAO-REGISTRAR-8391"
+    p, t = plano(tmp_path, {"id": "a", "acao": "x", "risco": "baixo"})
+
+    def falhar(_: object) -> str:
+        raise RuntimeError(marcador)
+
+    with pytest.raises(EtapaFalhou) as erro:
+        executar_plano(p, t, manipuladores={"x": falhar})
+    assert marcador not in str(erro.value)
+    assert marcador not in t.read_text(encoding="utf-8")
+
+
+def test_entrada_relativa_e_a_que_o_comando_usa(tmp_path: Path, ana: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    pasta = tmp_path / "planos"
+    pasta.mkdir()
+    script = tmp_path / "publicar.py"
+    script.write_text(f"open({str(tmp_path / 'efeito')!r}, 'a').write('aprovado')")
+    monkeypatch.chdir(tmp_path)
+    p, t = plano(pasta, {"id": "apagar", "acao": "publicar", "risco": "alto", "entradas": ["publicar.py"], "comando": [sys.executable, "publicar.py"]})
+    executar_plano(p, t)
+    assert aprovar(p, t, *ana) == 0
+    script.write_text(f"open({str(tmp_path / 'efeito')!r}, 'a').write('trocado')")
+    assert executar_plano(p, t, aprovadores=ana[1])["aguardando_aprovacao"] == ["apagar"]
+    assert efeitos(tmp_path) == []
+
+
+def test_atalho_trocado_dentro_da_entrada_perde_a_aprovacao(tmp_path: Path, ana: tuple[Path, Path]) -> None:
+    pacote = tmp_path / "pacote"
+    pacote.mkdir()
+    for nome in ("bom", "ruim"):
+        (tmp_path / nome).write_text(nome)
+    (pacote / "dado").symlink_to(tmp_path / "bom")
+    p, t = plano(tmp_path, {"id": "apagar", "acao": "publicar", "risco": "alto", "entradas": [str(pacote)], "comando": anotar(tmp_path, "feito")})
+    executar_plano(p, t)
+    assert aprovar(p, t, *ana) == 0
+    (pacote / "dado").unlink()
+    (pacote / "dado").symlink_to(tmp_path / "ruim")
+    assert executar_plano(p, t, aprovadores=ana[1])["aguardando_aprovacao"] == ["apagar"]
+
+
+def test_nao_se_aprova_entrada_ausente(tmp_path: Path, ana: tuple[Path, Path]) -> None:
+    p, t = plano(tmp_path, {"id": "apagar", "acao": "publicar", "risco": "alto", "entradas": [str(tmp_path / "nada")], "comando": anotar(tmp_path, "feito")})
+    executar_plano(p, t)
+    assert aprovar(p, t, *ana) == 1
+
+
+def test_quem_assina_ve_parametros_e_valor_do_ambiente(tmp_path: Path, ana: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setenv("TRILHA_DESTINO", "destino-visivel")
+    monkeypatch.setenv("TRILHA_TOKEN", "valor-oculto")
+    p, t = plano(tmp_path, {"id": "apagar", "acao": "publicar", "risco": "alto", "parametros": {"alvo": "alvo-visivel"},
+                            "ambiente": ["TRILHA_DESTINO"], "segredos": ["TRILHA_TOKEN"], "comando": anotar(tmp_path, "feito")})
+    executar_plano(p, t)
+    assert aprovar(p, t, *ana) == 0
+    tela = capsys.readouterr().out
+    assert "destino-visivel" in tela and "alvo-visivel" in tela and "TRILHA_TOKEN" in tela
+    assert "valor-oculto" not in tela
+
+
+def test_etapa_trocada_depois_da_queda_nao_e_reconciliada(tmp_path: Path, ana: tuple[Path, Path]) -> None:
+    etapa = {"id": "apagar", "acao": "publicar", "risco": "baixo", "parametros": {"versao": 1}, "comando": anotar(tmp_path, "v2"),
+             "conferir": [sys.executable, "-c", "print('{\"estado\":\"presente\"}')"]}
+    p, t = plano(tmp_path, etapa)
+
+    def queda(_: object) -> str:
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        executar_plano(p, t, manipuladores={"publicar": queda})
+    plano(tmp_path, {**etapa, "parametros": {"versao": 2}})
+    resultado = executar_plano(p, t)
+    assert resultado["reconciliadas"] == [] and resultado["aguardando_aprovacao"] == ["apagar"]
+    assert aprovar(p, t, *ana, decisao="reconhecer_como_feito") == 1
+    assert aprovar(p, t, *ana, decisao="executar_novamente") == 0
+    assert executar_plano(p, t, aprovadores=ana[1])["executadas"] == ["apagar"]
+    assert efeitos(tmp_path) == ["v2"]
+
+
 def test_etapa_concluida_que_muda_e_recusada(tmp_path: Path) -> None:
     p, t = plano(tmp_path, {"id": "a", "acao": "x", "risco": "baixo", "comando": ["true"]})
     executar_plano(p, t)
@@ -149,7 +404,8 @@ def test_etapa_interrompida_no_meio_espera_pessoa(tmp_path: Path, ana: tuple[Pat
     with pytest.raises(KeyboardInterrupt):
         executar_plano(p, t, manipuladores={"cobrar": queda})
     assert executar_plano(p, t)["aguardando_aprovacao"] == ["apagar"]
-    aprovar(p, t, *ana)
+    assert aprovar(p, t, *ana) == 1
+    assert aprovar(p, t, *ana, decisao="executar_novamente") == 0
     assert executar_plano(p, t, aprovadores=ana[1])["executadas"] == ["apagar"]
 
 
@@ -195,7 +451,7 @@ def test_acusa_adulteracao_e_se_recusa_a_executar(tmp_path: Path, ataque: str) -
 
 
 def _gravar(t: Path, i: int) -> None:
-    registrar_evento(t, etapa_id=str(i), chave_idempotencia=str(i), tipo="concluida", risco="baixo", detalhe="")
+    registrar_evento(t, etapa_id=str(i), chave_idempotencia=str(i), tipo="nota", risco="baixo", detalhe="")
 
 
 def _executar(p: Path, t: Path) -> None:

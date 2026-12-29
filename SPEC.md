@@ -23,11 +23,12 @@ Os testes do núcleo ficam em `tests/test_trilha.py`.
 
 | Código | Requisito | Teste |
 |---|---|---|
-| `RF-01` | Executar o comando de cada etapa de verdade; ação sem comando, comando com erro e estouro de tempo viram falha. | `test_executa_de_verdade_para_no_risco_e_nao_repete`, `test_acao_sem_executor_falha_em_vez_de_fingir`, `test_comando_com_erro_vira_falha_e_pode_tentar_de_novo`, `test_limite_de_tempo` |
+| `RF-01` | Executar o comando de cada etapa de verdade; ação sem comando e erro comum viram falha; estouro vira estado incerto, encerra o grupo e não autoriza repetição automática. | `test_executa_de_verdade_para_no_risco_e_nao_repete`, `test_acao_sem_executor_falha_em_vez_de_fingir`, `test_comando_com_erro_vira_falha_e_pode_tentar_de_novo`, `test_limite_de_tempo`, `test_estouro_de_tempo_encerra_processos_descendentes` |
 | `RF-02` | Não repetir etapa concluída; recusar etapa concluída cujo conteúdo mudou e plano com chave repetida. | `test_executa_de_verdade_para_no_risco_e_nao_repete`, `test_etapa_concluida_que_muda_e_recusada`, `test_plano_com_chave_repetida_e_recusado` |
-| `RF-03` | Parar antes de risco alto ou irreversível e de etapa interrompida no meio; sem lista de aprovadores, nada arriscado roda. | `test_etapa_interrompida_no_meio_espera_pessoa`, `test_sem_lista_de_aprovadores_nada_arriscado_roda` |
-| `RF-04` | Aceitar só aprovação assinada por chave da lista, para esta trilha, esta posição e o conteúdo exato da etapa. | `test_estranho_nao_aprova_em_nome_de_ninguem`, `test_plano_trocado_depois_do_sim_perde_a_aprovacao`, `test_aprovacao_de_outra_trilha_nao_vale` |
-| `RF-05` | Acusar edição, corte, apagamento e reescrita da trilha e recusar executar sobre trilha adulterada. | `test_acusa_adulteracao_e_se_recusa_a_executar` |
+| `RF-03` | Parar antes de risco alto ou irreversível e de etapa interrompida no meio; sem lista de aprovadores, nada arriscado roda. Etapa incerta exige decisão assinada explícita para repetir ou reconhecer como feita. | `test_etapa_interrompida_no_meio_espera_pessoa`, `test_sem_lista_de_aprovadores_nada_arriscado_roda`, `test_conferencia_incerta_exige_decisao_assinada`, `test_conferencia_ausente_so_reexecuta_com_decisao_assinada` |
+| `RF-04` | Aceitar só aprovação assinada por chave da lista, para esta trilha, esta posição e o conteúdo efetivo declarado da etapa: entradas, diretório de trabalho e variáveis selecionadas. Exigir dependências concluídas antes de assinar e recalcular o resumo antes de executar. | `test_estranho_nao_aprova_em_nome_de_ninguem`, `test_plano_trocado_depois_do_sim_perde_a_aprovacao`, `test_aprovacao_de_outra_trilha_nao_vale`, `test_troca_de_arquivo_de_entrada_invalida_aprovacao`, `test_troca_de_ambiente_invalida_aprovacao`, `test_aprovacao_nao_pode_anteceder_dependencia_concluida`, `test_entrada_relativa_e_a_que_o_comando_usa`, `test_atalho_trocado_dentro_da_entrada_perde_a_aprovacao`, `test_nao_se_aprova_entrada_ausente`, `test_quem_assina_ve_parametros_e_valor_do_ambiente` |
+| `RF-05` | Acusar edição, corte, apagamento e reescrita da trilha; recuperar evento exato pendente após queda depois da âncora ou depois da linha; recusar conclusão sem início correspondente; registrar o estado da conferência e reconciliar apenas depois de confirmação ou decisão assinada. | `test_acusa_adulteracao_e_se_recusa_a_executar`, `test_recupera_gravacao_interrompida_da_trilha`, `test_verificar_recusa_conclusao_sem_inicio`, `test_efeito_existente_e_reconciliado_sem_repetir`, `test_conferencia_incerta_exige_decisao_assinada` |
+| `RF-08` | Conferir efeito após interrupção com saída JSON exata `{"estado":"presente"}`, `{"estado":"ausente"}` ou `{"estado":"incerto"}`; estados inválidos/erro/estouro são incertos. Exportar chave estável e encerrar o grupo de processos no estouro. | `test_efeito_existente_e_reconciliado_sem_repetir`, `test_conferencia_ausente_so_reexecuta_com_decisao_assinada`, `test_conferencia_incerta_exige_decisao_assinada`, `test_estouro_de_tempo_encerra_processos_descendentes`, `test_chave_idempotente_e_estavel_entre_tentativas`, `test_etapa_trocada_depois_da_queda_nao_e_reconciliada` |
 | `RF-06` | Manter a trilha íntegra com gravações e execuções simultâneas. | `test_gravacoes_e_execucoes_simultaneas` |
 | `RF-07` | `--simular` não grava nem executa. | `test_simulacao_nao_grava_nem_executa` |
 
@@ -35,6 +36,12 @@ Os testes do núcleo ficam em `tests/test_trilha.py`.
 
 - Só biblioteca padrão do Python 3.11 ou mais novo, mais o `ssh-keygen` do sistema.
 - A trilha guarda só tamanho e resumo da saída dos comandos.
+- O resumo da aprovação inclui hashes das entradas declaradas, o caminho resolvido do diretório de trabalho e hashes de variáveis declaradas em `ambiente`. Em `segredos`, só os nomes entram no resumo; os valores não são verificados. Erros de ações Python registram somente o tipo da exceção.
+- Entradas não declaradas e o ambiente não declarado não ficam cobertos pela assinatura; continua existindo uma janela entre a conferência e a execução.
+- A âncora guarda o evento pendente enquanto o JSONL é gravado; na abertura, a Trilha completa ou confirma esse evento exato. Isso recupera as duas quedas simuladas, mas não prova recuperação de escrita parcial, queda de energia nem reconciliação do efeito externo.
+- Quando declarada, `conferir` roda sem shell e precisa imprimir exatamente um objeto JSON com `estado` igual a `presente`, `ausente` ou `incerto`. Erro, estouro, saída adicional ou formato inválido viram `incerto`. A Trilha não consegue impedir que o comando de conferência escreva no destino.
+- `presente` registra `reconciliada`; `ausente`/`incerto` esperam decisão humana assinada. A assinatura distingue `executar_novamente` de `reconhecer_como_feito`. O comando e a conferência recebem `TRILHA_CHAVE`, derivada da identidade da trilha e da chave de idempotência.
+- Em estouro de tempo, o executor encerra o grupo com `SIGTERM`, espera 0,3 s e usa `SIGKILL` se necessário; o resultado fica incerto. Uma conferência e uma execução podem observar estados diferentes. `TRILHA_CHAVE` só evita duplicação se o destino respeitar essa chave.
 
 ## 5. Medições
 
@@ -42,6 +49,10 @@ Os testes do núcleo ficam em `tests/test_trilha.py`.
 |---|---|---|
 | 11/12/2026 | 15 ataques e comportamentos (chave de intruso, aprovação forjada com hash e âncora refeitos, aprovação reaproveitada, copiada de outra trilha, corte, apagamento, edição, ação sem comando, comando com erro, 8 gravações simultâneas) | 15 corretos |
 | 11/12/2026 | Plano de exemplo pela linha de comando: executar, aprovar com chave SSH, executar de novo, verificar | 3 etapas concluídas, 9 eventos íntegros, 5 ms em média por etapa |
+| 23/12/2026 | Alterar entrada ou variável de ambiente após aprovação; aprovar antes de concluir dependência; exceção de ação com segredo plantado | 4 testes direcionados passaram; a execução inicial dos três ataques de assinatura/dependência falhou antes da correção |
+| 23/12/2026 | Queda após âncora, queda após linha JSONL e conclusão sem início | 3 casos passaram; registro pendente recuperado sem duplicação e conclusão forjada recusada |
+| 23/12/2026 | Efeito presente/ausente/incerto, decisão assinada, chave estável e grupo de processos após estouro | 5 casos direcionados; prova completa com 37 testes, 15/15 ataques/comportamentos e dois ciclos íntegros |
+| 24/12/2026 | Entrada relativa com plano em outra pasta, atalho trocado, entrada ausente, tela de assinatura e etapa trocada depois da queda | Os 5 casos falharam antes da correção e passaram depois; suíte com 42 testes |
 
 ## 6. Limites
 
