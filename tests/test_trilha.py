@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import json
 import multiprocessing
+import os
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -731,3 +734,136 @@ def test_conclusao_sem_inicio_em_trilha_legada_e_recusada_com_o_motivo(tmp_path:
     assert not ok
     assert "'concluida' sem 'iniciada'" in motivo
     assert t.read_bytes() == original
+
+
+# Processo sintético: grava o próprio PID e expira sozinho, mesmo se o teardown falhar.
+SINTETICO = """
+import os, signal, subprocess, sys, time
+pasta, papel = sys.argv[1], sys.argv[2]
+if papel.startswith("teimoso"):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+open(os.path.join(pasta, papel + ".pid"), "w").write(str(os.getpid()))
+if papel.startswith(("escapa", "deixa")):
+    fora = papel.startswith("escapa")
+    silencio = {} if fora else {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    filho = "neto" if fora else "teimoso"
+    subprocess.Popen([sys.executable, __file__, pasta, filho], start_new_session=fora, **silencio)
+    while not os.path.exists(os.path.join(pasta, filho + ".pid")):
+        time.sleep(0.01)
+    open(os.path.join(pasta, "efeito"), "a").write("efeito\\n")
+    if papel.endswith("sai0"):
+        sys.exit(0)
+    if papel.endswith("sai1"):
+        sys.exit(1)
+time.sleep(20)
+"""
+
+
+def procurar(script: str) -> list[int]:
+    """PIDs vivos cuja linha de comando contém o caminho único do script deste teste."""
+    tabela = subprocess.run(["ps", "-axww", "-o", "pid=,stat=,command="], capture_output=True, text=True, check=True)
+    campos = (linha.split(None, 2) for linha in tabela.stdout.splitlines())
+    return [int(c[0]) for c in campos if len(c) == 3 and not c[1].startswith("Z") and script in c[2]]
+
+
+@pytest.fixture
+def sintetico(tmp_path: Path):
+    script = tmp_path / "sintetico.py"
+    script.write_text(SINTETICO)
+    yield lambda papel: [sys.executable, str(script), str(tmp_path), papel]
+    # Não depende de arquivo de PID: o processo pode nem ter chegado a gravá-lo.
+    limite = time.monotonic() + 5
+    while restantes := procurar(str(script)):
+        for pid in restantes:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        assert time.monotonic() < limite, f"sobraram processos sintéticos: {restantes}"
+        time.sleep(0.05)
+
+
+def vivo(tmp: Path, papel: str) -> bool:
+    return int((tmp / f"{papel}.pid").read_text()) in procurar(str(tmp / "sintetico.py"))
+
+
+def tipos(t: Path) -> list[str]:
+    return [json.loads(linha)["tipo"] for linha in t.read_text().splitlines()]
+
+
+@pytest.mark.parametrize("papel", ["escapa", "escapa_sai0", "escapa_sai1"])
+def test_descendente_fora_do_grupo_deixa_incerto_e_nao_repete(tmp_path: Path, sintetico, ana: tuple[Path, Path], papel: str) -> None:
+    p, t = plano(tmp_path, {"id": "agir", "acao": "agir", "risco": "baixo", "limite_s": 1, "comando": sintetico(papel)})
+    inicio = time.monotonic()
+    with pytest.raises(EtapaFalhou, match="incerta"):
+        executar_plano(p, t)
+    assert time.monotonic() - inicio < 8
+    assert tipos(t)[-1] == "incerta"
+    assert vivo(tmp_path, "neto"), "processo fora do grupo não pode ser encerrado"
+    assert executar_plano(p, t)["aguardando_aprovacao"] == ["agir"]
+    assert (tmp_path / "efeito").read_text().split() == ["efeito"]
+    with pytest.raises(Exception, match="decisão assinada"):
+        from trilha_controle.executor import aprovar_etapa, carregar_plano
+
+        aprovar_etapa(t, carregar_plano(p)[0], "ana", *ana)
+
+
+def test_membro_do_grupo_que_ignora_sigterm_e_encerrado(tmp_path: Path, sintetico) -> None:
+    p, t = plano(tmp_path, {"id": "agir", "acao": "agir", "risco": "baixo", "limite_s": 1, "comando": sintetico("deixa")})
+    with pytest.raises(EtapaFalhou, match="incerta"):
+        executar_plano(p, t)
+    limite = time.monotonic() + 3
+    while vivo(tmp_path, "teimoso") and time.monotonic() < limite:
+        time.sleep(0.05)
+    assert not vivo(tmp_path, "teimoso")
+
+
+def test_falha_do_killpg_deixa_incerto(tmp_path: Path, sintetico, monkeypatch: pytest.MonkeyPatch) -> None:
+    def negar(*_: object) -> None:
+        raise PermissionError(1, "Operation not permitted")
+
+    p, t = plano(tmp_path, {"id": "agir", "acao": "agir", "risco": "baixo", "limite_s": 1, "comando": sintetico("lento")})
+    monkeypatch.setattr(os, "killpg", negar)
+    with pytest.raises(EtapaFalhou, match="incerta"):
+        executar_plano(p, t)
+    assert tipos(t)[-1] == "incerta"
+    assert executar_plano(p, t)["aguardando_aprovacao"] == ["agir"]
+
+
+@pytest.mark.parametrize("erro", [OSError, ValueError, KeyboardInterrupt])
+def test_erro_depois_de_iniciar_o_processo_deixa_incerto(
+        tmp_path: Path, sintetico, monkeypatch: pytest.MonkeyPatch, erro: type[BaseException]) -> None:
+    original = subprocess.Popen.communicate
+    chamadas: list[int] = []
+
+    def falhar_uma_vez(self, *args, **kwargs):
+        chamadas.append(1)
+        if len(chamadas) == 1:
+            raise erro("falha depois de iniciar")
+        return original(self, *args, **kwargs)
+
+    p, t = plano(tmp_path, {"id": "agir", "acao": "agir", "risco": "baixo", "comando": sintetico("lento")})
+    esperado = KeyboardInterrupt if erro is KeyboardInterrupt else EtapaFalhou
+    with monkeypatch.context() as m:
+        m.setattr(subprocess.Popen, "communicate", falhar_uma_vez)
+        with pytest.raises(esperado):
+            executar_plano(p, t)
+    assert not procurar(str(tmp_path / "sintetico.py"))
+    assert tipos(t)[-1] == ("iniciada" if erro is KeyboardInterrupt else "incerta")
+    assert executar_plano(p, t)["aguardando_aprovacao"] == ["agir"]
+
+
+def test_comando_morto_por_sinal_deixa_incerto(tmp_path: Path) -> None:
+    morrer = [sys.executable, "-c", "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"]
+    p, t = plano(tmp_path, {"id": "agir", "acao": "agir", "risco": "baixo", "comando": morrer})
+    with pytest.raises(EtapaFalhou, match="incerta"):
+        executar_plano(p, t)
+    assert tipos(t)[-1] == "incerta"
+    assert executar_plano(p, t)["aguardando_aprovacao"] == ["agir"]
+
+
+def test_comando_que_nem_inicia_continua_sendo_falha(tmp_path: Path) -> None:
+    p, t = plano(tmp_path, {"id": "agir", "acao": "agir", "risco": "baixo", "comando": [str(tmp_path / "nao-existe")]})
+    with pytest.raises(EtapaFalhou, match="falhou"):
+        executar_plano(p, t)
+    assert tipos(t)[-1] == "falha"

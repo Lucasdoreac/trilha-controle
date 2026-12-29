@@ -91,39 +91,66 @@ def _ordenar_etapas(etapas: list[EtapaPlano]) -> list[EtapaPlano]:
     return ordem
 
 
+def _sinalizar_grupo(pid: int, sinal: int) -> None:
+    """Sinaliza só o grupo do comando. Falha aqui não muda o desfecho, que já é incerto."""
+    try:
+        os.killpg(pid, sinal)
+    except OSError:
+        pass
+
+
+def _esvaziar(processo: subprocess.Popen[bytes], prazo_s: float) -> bool:
+    """Lê a saída até o fim dentro do prazo; falso se não der."""
+    try:
+        processo.communicate(timeout=prazo_s)
+    except Exception:
+        return False
+    return True
+
+
+def _encerrar_grupo(processo: subprocess.Popen[bytes]) -> bool:
+    """SIGTERM, 0,3 s e SIGKILL no grupo do comando, sempre com prazo.
+
+    Devolve verdadeiro se a saída continuou presa. Processo fora do grupo não é encerrado.
+    """
+    fim_da_tolerancia = time.monotonic() + 0.3
+    _sinalizar_grupo(processo.pid, signal.SIGTERM)
+    terminou = _esvaziar(processo, 0.3)
+    time.sleep(max(0.0, fim_da_tolerancia - time.monotonic()))
+    # Também alcança membro do grupo que ignorou o SIGTERM sem segurar a saída.
+    _sinalizar_grupo(processo.pid, signal.SIGKILL)
+    terminou = terminou or _esvaziar(processo, 1.0)
+    for canal in (processo.stdout, processo.stderr):
+        if canal is not None:
+            try:
+                canal.close()
+            except OSError:
+                pass
+    try:
+        processo.wait(timeout=1.0)
+    except subprocess.TimeoutExpired:
+        pass
+    return not terminou
+
+
 def _rodar_processo(comando: list[str], limite_s: float, diretorio: Path | None, ambiente: dict[str, str]) -> subprocess.CompletedProcess[bytes]:
+    """Falha ao iniciar sobe como OSError; depois de iniciado, todo término anormal é incerto."""
     processo = subprocess.Popen(comando, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
                                 cwd=diretorio, env=ambiente, start_new_session=True)
     try:
         saida, erro = processo.communicate(timeout=limite_s)
     except subprocess.TimeoutExpired:
-        try:
-            os.killpg(processo.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-        try:
-            saida, erro = processo.communicate(timeout=0.3)
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(processo.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            saida, erro = processo.communicate()
-        raise EtapaIncerta(f"O comando passou do limite de {limite_s:g} s; o efeito ficou incerto.")
-    except KeyboardInterrupt:
-        try:
-            os.killpg(processo.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-        try:
-            processo.communicate(timeout=0.3)
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(processo.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            processo.communicate()
+        presa = _encerrar_grupo(processo)
+        aviso = " Há processo segurando a saída; fora do grupo nada é encerrado." if presa else ""
+        raise EtapaIncerta(f"O comando passou do limite de {limite_s:g} s; o efeito ficou incerto.{aviso}") from None
+    except Exception as exc:
+        _encerrar_grupo(processo)
+        raise EtapaIncerta(f"A execução do comando foi interrompida ({type(exc).__name__}); o efeito ficou incerto.") from None
+    except BaseException:
+        _encerrar_grupo(processo)
         raise
+    if processo.returncode < 0:
+        raise EtapaIncerta(f"O comando foi encerrado pelo sinal {-processo.returncode}; o efeito ficou incerto.")
     return subprocess.CompletedProcess(comando, processo.returncode, saida, erro)
 
 
