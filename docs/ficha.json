@@ -16,22 +16,22 @@
  ],
  "numeros": [
   {
-   "valor": "15 de 15",
-   "texto": "Ataques barrados ou comportamentos corretos: aprovação forjada, copiada ou reaproveitada, corte, apagamento, edição e gravações simultâneas.",
+   "valor": "19 de 19",
+   "texto": "Ataques barrados ou comportamentos corretos: aprovação forjada, copiada ou reaproveitada, corte, apagamento, edição, simulação sem escrita e gravações simultâneas.",
    "prova": "provas/ataques.py",
-   "data": "2026-12-11"
+   "data": "2026-12-29"
   },
   {
-   "valor": "0",
-   "texto": "Etapas repetidas quando o plano rodou de novo.",
-   "prova": "linha de comando, segunda execução",
-   "data": "2026-12-11"
+   "valor": "81",
+   "texto": "Testes aprovados no CI da main, no commit 83ac559, integrado pelo PR #4.",
+   "prova": "run 52548661663, job 162584899353",
+   "data": "2026-12-29"
   },
   {
-   "valor": "5 ms",
-   "texto": "Tempo médio por etapa no plano de exemplo, com comandos reais.",
-   "prova": "trilha_controle metricas",
-   "data": "2026-12-11"
+   "valor": "17 de 17",
+   "texto": "Conferências da prova ambiental com dados sintéticos: publicação em staging, chave não autorizada e destino ocupado recusados.",
+   "prova": "PROVAS.md, commit a0a61e8",
+   "data": "2026-12-29"
   }
  ],
  "cartoes": [
@@ -72,6 +72,18 @@
    "estado": "parcial",
    "prova": "Quem pode reescrever trilha e âncora juntas apaga o rastro; as aprovações continuam protegidas pela assinatura.",
    "data": "2026-12-11"
+  },
+  {
+   "texto": "Publica em staging só com chave autorizada",
+   "estado": "provado",
+   "prova": "Prova ambiental 17 de 17: chave fora da lista e destino com dados foram recusados. Só dados sintéticos, sem publicação fora da máquina; não rodada em Linux.",
+   "data": "2026-12-29"
+  },
+  {
+   "texto": "Encerra o que o comando abriu",
+   "estado": "parcial",
+   "prova": "Só o grupo de processos do comando. Quem sai do grupo não é encerrado; se também fechar a saída e o comando terminar normalmente, não é detectado.",
+   "data": "2026-12-29"
   }
  ],
  "fontes": [
@@ -84,6 +96,26 @@
    "nome": "Código e testes",
    "url": "https://github.com/Lucasdoreac/trilha-controle",
    "data": "2026-12-11"
+  },
+  {
+   "nome": "PR #4, mesclado em 83ac559",
+   "url": "https://github.com/Lucasdoreac/trilha-controle/pull/4",
+   "data": "2026-12-29"
+  },
+  {
+   "nome": "CI da main: 81 testes aprovados",
+   "url": "https://github.com/Lucasdoreac/trilha-controle/actions/runs/52548661663/job/162584899353",
+   "data": "2026-12-29"
+  },
+  {
+   "nome": "PROVAS.md, prova ambiental",
+   "url": "https://github.com/Lucasdoreac/trilha-controle/blob/83ac55935b2e9da12ec0787933fedeaa4b1d8e2f/PROVAS.md",
+   "data": "2026-12-29"
+  },
+  {
+   "nome": "Limite conhecido, no README",
+   "url": "https://github.com/Lucasdoreac/trilha-controle/blob/83ac55935b2e9da12ec0787933fedeaa4b1d8e2f/README.md#limite-conhecido-descendentes-fora-do-grupo",
+   "data": "2026-12-29"
   }
  ],
  "comando": "PYTHONPATH=src python3 -m trilha_controle executar exemplos/plano_exemplo.json --trilha /tmp/trilha.jsonl --simular\nuv run --with pytest pytest -q"
