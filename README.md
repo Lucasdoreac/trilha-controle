@@ -30,7 +30,7 @@ O arquivo `aprovadores` segue o formato `allowed_signers` do SSH:
 Hako namespaces="trilha-controle" ssh-ed25519 AAAA...
 ```
 
-`--simular` mostra o que rodaria, sem executar nem gravar: não cria a trava, não recupera a trilha e não mexe na âncora. Se houver gravação não confirmada, ela aparece em `pendencias`. Testes: `HARNESS2_FONTE=.venv/fontes/harness2 uv run --offline --with pytest pytest -q` (64 testes com a fonte local do Harness²).
+`--simular` mostra o que rodaria, sem executar nem gravar: não cria a trava, não recupera a trilha e não mexe na âncora. Se houver gravação não confirmada, ela aparece em `pendencias`. Testes: `HARNESS2_FONTE=.venv/fontes/harness2 uv run --offline --with pytest pytest -q` (71 testes com a fonte local do Harness²).
 
 ## Como funciona
 
@@ -39,7 +39,7 @@ Hako namespaces="trilha-controle" ssh-ed25519 AAAA...
 - **Para antes do risco.** Risco alto ou irreversível espera aprovação. Etapa que começou e não terminou (queda no meio) também espera, porque pode ter agido.
 - **Confere antes de repetir.** Em etapa incerta com `conferir`, a Trilha aceita somente `{"estado":"presente"}`, `{"estado":"ausente"}` ou `{"estado":"incerto"}` e registra o resultado observado. Se o efeito já existe, registra `reconciliada` e não executa de novo. Se estiver ausente ou a conferência não souber, pede uma decisão assinada.
 - **A decisão de retomada é específica.** `--decisao executar_novamente` e `--decisao reconhecer_como_feito` são assinaturas diferentes. Sem conferência, a etapa interrompida continua exigindo uma dessas escolhas. Se a etapa mudou depois da queda, a conferência não roda e só `executar_novamente` é aceito.
-- **A chave e o limite.** O comando e a conferência recebem a mesma `TRILHA_CHAVE`, estável para a trilha e a chave idempotente. No estouro de tempo, encerra o grupo com `SIGTERM` e, após 0,3 s, `SIGKILL`; registra efeito incerto e não repete automaticamente. O destino precisa respeitar a chave para deduplicar.
+- **A chave e o limite.** O comando e a conferência recebem a mesma `TRILHA_CHAVE`, estável para a trilha e a chave idempotente. No estouro de tempo, encerra o grupo de processos do comando com `SIGTERM` e, após 0,3 s, `SIGKILL`; registra efeito incerto e não repete automaticamente. Há um limite para descendentes que saem do grupo (abaixo). O destino precisa respeitar a chave para deduplicar.
 - **A aprovação é de uma pessoa.** A assinatura SSH fica presa a esta trilha, a esta posição e ao conteúdo efetivo declarado da etapa. Entradas declaradas, diretório de trabalho e variáveis de `ambiente` entram no resumo; trocar qualquer um deles depois do sim exige nova aprovação. Para `segredos`, só o nome entra no resumo, então mudanças no valor não são detectadas. As dependências precisam estar concluídas e as entradas declaradas precisam existir antes da assinatura. Entrada relativa vale a partir da pasta em que o comando roda: `diretorio_trabalho`, se declarado, ou a pasta atual. Antes de assinar, a tela mostra parâmetros, pasta e valores de `ambiente`; ponha em `segredos` o que não pode aparecer.
 - **Erros de ações Python não expõem a mensagem da exceção** na trilha; fica registrado somente o tipo.
 - **A trilha acusa adulteração.** Cada linha guarda o resumo SHA-256 da anterior, e uma âncora fora da pasta (`~/.local/state/trilha-controle/`, ou `TRILHA_CONTROLE_ESTADO`) guarda o tamanho e o último resumo. Uma trava de arquivo impede que duas execuções escrevam ao mesmo tempo.
@@ -51,9 +51,17 @@ Hako namespaces="trilha-controle" ssh-ed25519 AAAA...
 
 Em 23/12/2026, os testes confirmaram que alterar entrada ou variável de `ambiente` depois da aprovação invalida a assinatura, uma dependência pendente impede aprovar, o valor em `segredos` não entra no resumo, dois cortes de gravação são recuperados, conclusão sem início é recusada, efeito presente é reconciliado e processo descendente é encerrado no estouro. A prova completa passou com a fonte local do Harness²: `HARNESS2_FONTE=.venv/fontes/harness2 ./provas/rodar.sh` (37 testes, 15/15 ataques/comportamentos e dois ciclos com 35 eventos íntegros cada). Ainda não foram medidos destinos remotos, queda de energia, escrita parcial da linha, nem destino que implemente deduplicação real por `TRILHA_CHAVE`.
 
+## Limite conhecido: descendentes fora do grupo
+
+O encerramento alcança só o grupo de processos do comando (`killpg`). Um descendente que mude de grupo ou de sessão (`setsid`, `setpgid`, serviço que se desprende) **não é encerrado** e pode continuar agindo.
+
+Se esse descendente também segurar a saída do comando, o tratamento do estouro falha. No macOS, medido com o descendente em outra sessão e o comando encerrado pelo `SIGTERM`, o `killpg` com `SIGKILL` devolve erro de permissão, a etapa é registrada como `falha` (com a mensagem "Não foi possível iniciar o comando da etapa") e a rodada seguinte **a executa de novo**, repetindo o efeito. Em outras situações, a execução pode ficar parada até o descendente fechar a saída. Linux não foi medido.
+
+Não use a Trilha como contenção de processos. Em comando que desprende processos, redirecione a saída deles, use risco alto e confira o destino antes de repetir.
+
 ## Trilhas criadas por versões anteriores
 
-Nada é migrado nem reescrito. Uma trilha íntegra continua sendo lida, e a aprovação de etapa sem os campos novos mantém o mesmo resumo. Passam a ser recusados ou a exigir ação:
+O evento inicial de uma trilha nova registra `"formato": 2`. Trilha sem o campo é do formato 1: é lida com as mesmas regras e continua no formato 1, mesmo recebendo eventos novos. Formato desconhecido é recusado. Nada é migrado nem reescrito. Uma trilha íntegra continua sendo lida, e a aprovação de etapa sem os campos novos mantém o mesmo resumo. Passam a ser recusados ou a exigir ação:
 
 - evento `concluida`, `falha`, `incerta` ou `reconciliada` sem o `iniciada` correspondente (por exemplo, registrado à mão com `registrar_evento`): a trilha inteira é recusada;
 - última linha sem terminador e sem evento pendente na âncora: recusada;

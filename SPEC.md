@@ -39,6 +39,8 @@ Os testes do núcleo ficam em `tests/test_trilha.py`.
 - O resumo da aprovação inclui hashes das entradas declaradas, o caminho resolvido do diretório de trabalho e hashes de variáveis declaradas em `ambiente`. Em `segredos`, só os nomes entram no resumo; os valores não são verificados. Erros de ações Python registram somente o tipo da exceção.
 - Entradas não declaradas e o ambiente não declarado não ficam cobertos pela assinatura; continua existindo uma janela entre a conferência e a execução.
 - A âncora guarda o evento pendente enquanto o JSONL é gravado; na abertura fora da simulação, a Trilha completa a linha só se a cauda for o começo exato desse evento, sincroniza e então confirma a âncora. Só o LF separa linhas. Os cortes foram simulados em arquivo; isso não prova queda de energia nem reconciliação do efeito externo.
+- O encerramento no estouro alcança só o grupo de processos do comando. Descendente que muda de grupo ou sessão não é coberto; se segurar a saída, o estouro pode ser registrado como `falha` e a etapa repetida (ver README, "Limite conhecido"). `RF-01` e `RF-08` não cobrem esse caso.
+- O evento inicial registra o formato (2). Sem o campo, a trilha é lida como formato 1, sem reescrita; formato desconhecido é recusado (`test_le_trilha_legada_sem_migrar_e_respeita_a_aprovacao_antiga`, `test_formato_desconhecido_e_recusado_sem_escrever`).
 - Trilhas de versões anteriores não são migradas; o que passa a ser recusado está no README, em "Trilhas criadas por versões anteriores".
 - Quando declarada, `conferir` roda sem shell e precisa imprimir exatamente um objeto JSON com `estado` igual a `presente`, `ausente` ou `incerto`. Erro, estouro, saída adicional ou formato inválido viram `incerto`. A Trilha não consegue impedir que o comando de conferência escreva no destino.
 - `presente` registra `reconciliada`; `ausente`/`incerto` esperam decisão humana assinada. A assinatura distingue `executar_novamente` de `reconhecer_como_feito`. O comando e a conferência recebem `TRILHA_CHAVE`, derivada da identidade da trilha e da chave de idempotência.
@@ -55,6 +57,7 @@ Os testes do núcleo ficam em `tests/test_trilha.py`.
 | 23/12/2026 | Efeito presente/ausente/incerto, decisão assinada, chave estável e grupo de processos após estouro | 5 casos direcionados; prova completa com 37 testes, 15/15 ataques/comportamentos e dois ciclos íntegros |
 | 24/12/2026 | Entrada relativa com plano em outra pasta, atalho trocado, entrada ausente, tela de assinatura e etapa trocada depois da queda | Os 5 casos falharam antes da correção e passaram depois; suíte com 42 testes |
 | 29/12/2026 | Simulação com pendência, caudas parciais compatíveis e incompatíveis, queda na recuperação e conclusão forjada pendente | 16 dos casos novos falharam antes da correção; suíte com 64 testes |
+| 29/12/2026 | Leitura de trilha legada, formato desconhecido, simulação negativa nas provas e descendente fora do grupo | Suíte com 71 testes e 19 casos nas provas; o descendente fora do grupo não é coberto |
 
 ## 6. Limites
 

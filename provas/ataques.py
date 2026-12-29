@@ -141,6 +141,29 @@ p, t = novo([{'id': 'a', 'acao': 'x', 'risco': 'baixo', 'comando': ['true']}])
 run(p, t)
 
 
+def foto(t):
+    return [f.read_bytes() for f in (t, caminho_ancora(t), caminho_ancora(t).with_suffix('.lock'))]
+
+
+for situacao in ('sem pendência', 'com pendência'):
+    p, t = novo([{'id': 'a', 'acao': 'x', 'risco': 'baixo', 'comando': ['true']}])
+    run(p, t)
+    efeito = p.parent / 'nao-deve-existir'
+    plano_novo = json.loads(p.read_text())
+    plano_novo['etapas'].append({'id': 'b', 'acao': 'y', 'risco': 'baixo', 'comando': ['touch', str(efeito)]})
+    p.write_text(json.dumps(plano_novo))
+    caminho_ancora(t).with_suffix('.lock').write_text('marca')
+    if situacao == 'com pendência':
+        ultimo = json.loads(t.read_text().splitlines()[-1])
+        ancora = json.loads(caminho_ancora(t).read_text())
+        caminho_ancora(t).write_text(json.dumps({**ancora, 'pendente': ultimo}))
+        t.write_bytes(t.read_bytes()[:-1])
+    antes = foto(t)
+    executar_plano(p, t, aprovadores=aut, simular=True)
+    caso(f'simulação {situacao} não altera trilha, âncora nem trava', True, foto(t) == antes)
+    caso(f'simulação {situacao} não executa', False, efeito.exists())
+
+
 def go(i):
     registrar_evento(t, etapa_id=str(i), chave_idempotencia=str(i), tipo='nota', risco='baixo', detalhe='')
 

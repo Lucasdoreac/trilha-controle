@@ -16,6 +16,9 @@ from typing import Any
 from .modelos import EventoTrilha
 
 HASH_GENESIS = "0" * 64
+# Formato gravado no evento inicial. Sem o campo, a trilha é do formato 1 e não é reescrita.
+FORMATO_ATUAL = 2
+FORMATOS_LIDOS = (1, FORMATO_ATUAL)
 
 
 class TrilhaInvalida(RuntimeError):
@@ -152,6 +155,7 @@ def _conferir(caminho: Path) -> tuple[list[EventoTrilha], EventoTrilha | None, b
 
     if ancora["seq"] != len(eventos) or ancora["hash"] != anterior:
         raise TrilhaInvalida(f"A trilha foi cortada, estendida ou reescrita: a âncora registra {ancora['seq']} eventos e o arquivo tem {len(eventos)}.")
+    _validar_formato(eventos)
     _validar_semantica(eventos)
     return eventos, evento_pendente, falta
 
@@ -172,6 +176,14 @@ def _ler_conferindo(caminho: Path) -> list[EventoTrilha]:
         _anexar_bytes(caminho, falta)
         _gravar_ancora(caminho, pendente.seq, pendente.hash_atual)
     return eventos
+
+
+def _validar_formato(eventos: list[EventoTrilha]) -> None:
+    """Recusa trilha gravada num formato que esta versão não conhece."""
+    if eventos and eventos[0].tipo == "inicio":
+        formato = eventos[0].dados.get("formato", 1)
+        if type(formato) is not int or formato not in FORMATOS_LIDOS:
+            raise TrilhaInvalida(f"Formato de trilha não suportado: {formato!r}.")
 
 
 def _validar_semantica(eventos: list[EventoTrilha]) -> None:
@@ -197,7 +209,9 @@ def _validar_semantica(eventos: list[EventoTrilha]) -> None:
             iniciadas[chave] = False
         elif evento.tipo == "concluida":
             if not iniciadas.get(chave):
-                raise TrilhaInvalida(f"Conclusão sem início correspondente na linha {evento.seq}.")
+                raise TrilhaInvalida(
+                    f"Conclusão sem início correspondente na linha {evento.seq}: há 'concluida' sem 'iniciada' "
+                    "antes, na mesma chave. A trilha não é migrada nem reescrita.")
             iniciadas[chave] = False
             concluidas.add(chave)
         elif evento.tipo == "reconciliada":
@@ -250,7 +264,7 @@ def abrir_travado(caminho: Path) -> list[EventoTrilha]:
     eventos = _ler_conferindo(caminho)
     if not eventos:
         anexar_travado(caminho, eventos, etapa_id="-", chave_idempotencia="-", tipo="inicio", risco="baixo",
-                       detalhe="Trilha iniciada.", dados={"trilha_id": uuid.uuid4().hex})
+                       detalhe="Trilha iniciada.", dados={"trilha_id": uuid.uuid4().hex, "formato": FORMATO_ATUAL})
     return eventos
 
 

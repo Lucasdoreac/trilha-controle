@@ -665,3 +665,69 @@ def test_conclusao_forjada_pendente_e_recusada_sem_escrever(tmp_path: Path, simu
         executar_plano(p, t, simular=simular)
     assert (t.read_bytes(), caminho_ancora(t).read_bytes()) == (dados, ancora)
     assert efeitos(tmp_path) == []
+
+
+LEGADO = Path(__file__).parent / "dados" / "legado"
+
+
+def trilha_legada(tmp: Path, *linhas_extras: dict) -> Path:
+    """Copia a trilha gravada pelo código de a563270 (sem campo de formato) e refaz a âncora dela."""
+    from trilha_controle.trilha import caminho_ancora
+
+    t = tmp / "legada.jsonl"
+    eventos = [json.loads(linha) for linha in (LEGADO / "trilha.jsonl").read_text().splitlines()]
+    for extra in linhas_extras:
+        novo = {**eventos[-1], **extra, "seq": len(eventos) + 1, "hash_anterior": eventos[-1]["hash_atual"]}
+        del novo["hash_atual"]
+        eventos.append({**novo, "hash_atual": calcular_hash_evento(novo)})
+    t.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in eventos))
+    ancora = caminho_ancora(t)
+    ancora.parent.mkdir(parents=True, exist_ok=True)
+    ancora.write_text(json.dumps({"trilha": str(t.resolve()), "seq": len(eventos), "hash": eventos[-1]["hash_atual"]}))
+    return t
+
+
+def test_le_trilha_legada_sem_migrar_e_respeita_a_aprovacao_antiga(tmp_path: Path) -> None:
+    from trilha_controle.trilha import ler_eventos
+
+    t = trilha_legada(tmp_path)
+    original = t.read_bytes()
+    assert "formato" not in ler_eventos(t)[0].dados
+    assert t.read_bytes() == original
+    resumo = executar_plano(LEGADO / "plano.json", t, aprovadores=LEGADO / "aprovadores")
+    assert (resumo["idempotentes"], resumo["executadas"]) == (["a"], ["b"])
+    assert t.read_bytes().startswith(original)
+    assert "formato" not in ler_eventos(t)[0].dados
+
+
+def test_trilha_nova_registra_o_formato(tmp_path: Path) -> None:
+    t = tmp_path / "eventos.jsonl"
+    nota(t, "a")
+    assert json.loads(t.read_text().splitlines()[0])["dados"]["formato"] == 2
+
+
+@pytest.mark.parametrize("formato", [3, "2", True, None])
+def test_formato_desconhecido_e_recusado_sem_escrever(tmp_path: Path, formato: object) -> None:
+    from trilha_controle.trilha import caminho_ancora
+
+    t = tmp_path / "eventos.jsonl"
+    nota(t, "a")
+    evento = json.loads(t.read_text().splitlines()[0])
+    evento["dados"]["formato"] = formato
+    del evento["hash_atual"]
+    evento["hash_atual"] = calcular_hash_evento(evento)
+    t.write_text(json.dumps(evento) + "\n")
+    caminho_ancora(t).write_text(json.dumps({"seq": 1, "hash": evento["hash_atual"]}))
+    original = t.read_bytes()
+    ok, motivo = verificar_integridade(t)
+    assert not ok and "não suportado" in motivo
+    assert t.read_bytes() == original
+
+
+def test_conclusao_sem_inicio_em_trilha_legada_e_recusada_com_o_motivo(tmp_path: Path) -> None:
+    t = trilha_legada(tmp_path, {"tipo": "concluida", "chave_idempotencia": "sem-inicio", "etapa_id": "z", "dados": {}})
+    original = t.read_bytes()
+    ok, motivo = verificar_integridade(t)
+    assert not ok
+    assert "'concluida' sem 'iniciada'" in motivo
+    assert t.read_bytes() == original
